@@ -102,3 +102,23 @@ npm run preview
 | **PC Chrome / Edge**<br>（「`.film` を開く（自動更新）」ボタン / File System Access API `showOpenFilePicker`） | `.film` 読み込みおよび画像デコード成功後、取得した `FileSystemFileHandle` に対してヘッダーの閲覧回数（`+1`）を自動で上書き保存します。 |
 | **権限拒否・読み取り専用ファイル・OS/ブラウザ制限時** | 例外を安全に捕捉してクラッシュを防ぎ、フォールバック案内を表示します。更新済みファイルは「`.film` ファイルを保存」ボタンから手動ダウンロードできます。 |
 | **非対応ブラウザ（Firefox / Safari 等）・D&D / `<input type="file">`** | 変換・閲覧・劣化テスト・PNG 現像はすべて同様に動作します。閲覧時の自動上書きは行われないため、更新後の `.film` を保存したい場合は「`.film` ファイルを保存」ボタンを使用します。 |
+
+---
+
+## エクスプローラーから `.film` をダブルクリックで開く（PWA インストール）
+
+`.film Lab` は PWA（File Handling API: `file_handlers` / `launchQueue`）に対応しています。
+
+1. PC 版 **Google Chrome** または **Microsoft Edge** で `.film Lab`（HTTPS または `localhost`）を開きます。
+2. ヘッダーの **「アプリをインストール（ダブルクリック対応）」** ボタン（またはブラウザのアドレスバー右端のインストールアイコン）からアプリをインストールします。
+3. インストール時に Windows へ `.film` 拡張子が自動関連付けされるため、エクスプローラーで `.film` ファイルをダブルクリックするだけで `.film Lab` が直接起動し、画像描画と閲覧回数の自動更新が行われます。
+
+---
+
+## GitHub Pages での公開手順
+
+本リポジトリには [`.github/workflows/deploy-pages.yml`](.github/workflows/deploy-pages.yml) が同梱されています。
+
+1. GitHub リポジトリの **Settings** → **Pages** を開きます。
+2. **Build and deployment** の **Source** を **GitHub Actions** に変更します。
+3. `main` ブランチへプッシュすると自動でビルド・公開され、公開 URL からそのまま PWA インストールできます。

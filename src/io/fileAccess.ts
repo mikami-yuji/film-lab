@@ -29,9 +29,20 @@ export interface FilmOpenFilePickerOptions {
   types?: FilmFilePickerAcceptType[];
 }
 
+/** File Handling API の LaunchParams 型 */
+export interface FilmLaunchParams {
+  files?: readonly FileSystemHandle[];
+}
+
+/** File Handling API の LaunchQueue 型 */
+export interface FilmLaunchQueue {
+  setConsumer: (consumer: (launchParams: FilmLaunchParams) => void) => void;
+}
+
 declare global {
   interface Window {
     showOpenFilePicker?: (options?: FilmOpenFilePickerOptions) => Promise<FileSystemFileHandle[]>;
+    launchQueue?: FilmLaunchQueue;
   }
 }
 
@@ -41,6 +52,64 @@ declare global {
  */
 export function supportsFileSystemAccess(): boolean {
   return typeof window !== 'undefined' && 'showOpenFilePicker' in window && typeof window.showOpenFilePicker === 'function';
+}
+
+/**
+ * 現在のブラウザが File Handling API（launchQueue）に対応しているか判定する。
+ * @returns 対応している場合は true
+ */
+export function supportsLaunchQueue(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    'launchQueue' in window &&
+    typeof window.launchQueue?.setConsumer === 'function'
+  );
+}
+
+/**
+ * OS のファイル関連付け（ダブルクリック等）から渡された .film ファイルを受け取るコンシューマを登録する。
+ * 読み込みやコールバック内の例外は捕捉し、onError へ通知してクラッシュを防止する。
+ * @param onFileOpened ファイル読み込み完了時のコールバック
+ * @param onError エラー発生時のコールバック
+ * @returns launchQueue へ登録できた場合は true、非対応環境は false
+ */
+export function registerFilmLaunchConsumer(
+  onFileOpened: (opened: OpenedFilmFile) => Promise<void> | void,
+  onError?: (error: unknown) => void
+): boolean {
+  if (!supportsLaunchQueue() || !window.launchQueue) {
+    return false;
+  }
+
+  window.launchQueue.setConsumer((launchParams: FilmLaunchParams) => {
+    const handles = launchParams.files;
+    if (!handles || handles.length === 0) {
+      return;
+    }
+
+    const fileHandle = handles.find(
+      (handle): handle is FileSystemFileHandle => handle.kind === 'file'
+    );
+    if (!fileHandle) {
+      return;
+    }
+
+    void (async () => {
+      try {
+        const file = await fileHandle.getFile();
+        const buffer = await file.arrayBuffer();
+        await onFileOpened({
+          name: file.name,
+          bytes: new Uint8Array(buffer),
+          handle: fileHandle,
+        });
+      } catch (error: unknown) {
+        onError?.(error);
+      }
+    })();
+  });
+
+  return true;
 }
 
 /**

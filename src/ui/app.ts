@@ -20,9 +20,11 @@ import {
   downloadBlob,
   openFilmWithPicker,
   overwriteFilmFile,
+  registerFilmLaunchConsumer,
   sanitizeBaseName,
   supportsFileSystemAccess,
 } from '../io/fileAccess';
+import { setupInstallPrompt } from '../io/pwa';
 import type { ParsedFilm } from '../types/film';
 
 /** 現在プレビュー中のフィルム状態 */
@@ -156,6 +158,16 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
   brandTextWrap.append(title, subtitle);
   brandBlock.append(brandMark, brandTextWrap);
 
+  const headerActions = createElement('div', 'header-actions');
+  const installPwaBtn = createElement(
+    'button',
+    'btn btn-accent-outline btn-compact',
+    'アプリをインストール（ダブルクリック対応）'
+  );
+  installPwaBtn.type = 'button';
+  installPwaBtn.id = 'install-pwa-btn';
+  installPwaBtn.hidden = true;
+
   const apiBadge = createElement(
     'span',
     'header-badge',
@@ -163,7 +175,8 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
       ? '自動上書き対応 (File System Access API)'
       : '互換モード (手動保存フォールバック)'
   );
-  header.append(brandBlock, apiBadge);
+  headerActions.append(installPwaBtn, apiBadge);
+  header.append(brandBlock, headerActions);
 
   // --- エラーバナー ---
   const errorBanner = createElement('div', 'error-banner');
@@ -746,6 +759,31 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
       showError(extractErrorMessage(error));
     }
   });
+
+  const installController = setupInstallPrompt((canInstall: boolean) => {
+    installPwaBtn.hidden = !canInstall;
+  });
+
+  installPwaBtn.addEventListener('click', () => {
+    void (async () => {
+      const accepted = await installController.promptInstall();
+      if (accepted) {
+        setSaveStatus(
+          'アプリをインストールしました。エクスプローラーで .film ファイルをダブルクリックすると直接開けます。',
+          'success'
+        );
+      }
+    })();
+  });
+
+  registerFilmLaunchConsumer(
+    async (opened) => {
+      await loadFilmBytes(opened.name, opened.bytes, opened.handle);
+    },
+    (error: unknown) => {
+      showError(extractErrorMessage(error));
+    }
+  );
 
   renderCurrentSession();
 }

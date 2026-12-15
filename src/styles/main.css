@@ -135,6 +135,18 @@ body {
   color: var(--text-secondary);
 }
 
+.header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.btn-compact {
+  padding: 6px 12px;
+  font-size: 0.78rem;
+}
+
 .header-badge {
   font-family: var(--font-mono);
   font-size: 0.76rem;
