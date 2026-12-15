@@ -367,6 +367,29 @@ body {
   display: none;
 }
 
+.last-view-badge {
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 6px 14px;
+  border-radius: 999px;
+  background-color: rgba(12, 13, 17, 0.84);
+  border: 1px solid rgba(232, 122, 36, 0.6);
+  color: var(--accent-gold);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  letter-spacing: 0.05em;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(4px);
+}
+
+.last-view-badge[hidden] {
+  display: none;
+}
+
 /* 右カラム：メタデータ＆コントロール */
 .control-panel {
   background-color: var(--bg-surface);

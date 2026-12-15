@@ -15,285 +15,132 @@ export interface DecodedFilmImage {
 export interface RenderOptions {
   /** 経年劣化レベル（0.0〜1.0） */
   decay: number;
-  /** フィルム粒子・色転び・光漏れ・傷の決定性シード */
+  /** フィルム粒子・崩壊タイプ・オーバーレイの決定性シード */
   seed: number;
 }
 
-/** シードから選ばれる劣化スタイル ID */
-export type FilmDecayStyleId =
-  | 'amber-sunburn'
-  | 'magenta-fade'
-  | 'cyan-moss'
-  | 'washed-haze'
-  | 'rough-grain';
-
-/** 寿命（decay = 1.0）到達時の終末消滅モード */
-export type FilmTerminalMode =
-  | 'whiteout'
-  | 'blackout'
-  | 'crimson-burn'
-  | 'emulsion-collapse';
+/** シードから割り当てられる4つの劇的な崩壊アーキタイプ */
+export type FilmDecayArchetype =
+  | 'burn-erosion'
+  | 'gravity-melt'
+  | 'memory-ghost'
+  | 'film-slip';
 
 /** シード値から決定的に生成されるフィルム個体別の劣化プロファイル */
 export interface FilmDecayProfile {
-  /** 劣化スタイル ID */
-  styleId: FilmDecayStyleId;
-  /** 劣化スタイルの日本語ラベル */
-  styleLabel: string;
-  /** 終末消滅モード ID */
-  terminalMode: FilmTerminalMode;
-  /** 終末消滅モードの日本語ラベル */
-  terminalLabel: string;
-  /** 寿命到達時に全体を飲み込む終末ベースカラー RGB */
-  terminalRgb: readonly [number, number, number];
-  /** 最大彩度低下率（0.35〜0.78） */
-  desaturateRate: number;
-  /** 最大黒浮き量（22〜56） */
-  blackLiftMax: number;
-  /** 最大白沈み量（14〜42） */
-  whiteDropMax: number;
+  /** 崩壊アーキタイプ ID */
+  archetype: FilmDecayArchetype;
+  /** 崩壊アーキタイプの日本語ラベル */
+  archetypeLabel: string;
+  /** サブ個性を表すムードラベル */
+  moodLabel: string;
+  /** サブ演出の分岐フラグ */
+  variantFlag: boolean;
   /** カラーシフト R */
   tintR: number;
   /** カラーシフト G */
   tintG: number;
   /** カラーシフト B */
   tintB: number;
-  /** 最大粒子ノイズ振幅（28〜68） */
+  /** 最大粒子ノイズ振幅 */
   grainAmplitudeMax: number;
-  /** カラーノイズ混入率（0.05〜0.55） */
-  colorNoiseMix: number;
   /** 周辺減光中心の横ズレ比（-0.12〜+0.12） */
   vignetteOffsetX: number;
   /** 周辺減光中心の縦ズレ比（-0.12〜+0.12） */
   vignetteOffsetY: number;
-  /** 像の滲み・溶解が始まる decay しきい値（0.45〜0.62） */
+  /** 像の滲み・溶解が始まる decay しきい値 */
   blurStartDecay: number;
-  /** 空間ムラ用位相 X */
-  mottlingPhaseX: number;
-  /** 空間ムラ用位相 Y */
-  mottlingPhaseY: number;
-  /** 空間ムラ用周波数 X */
-  mottlingFreqX: number;
-  /** 空間ムラ用周波数 Y */
-  mottlingFreqY: number;
-}
-
-/** 劣化スタイル定義 */
-interface StylePreset {
-  id: FilmDecayStyleId;
-  label: string;
-  baseTint: readonly [number, number, number];
-  desaturateBias: number;
-  blackLiftBias: number;
-  grainBias: number;
-}
-
-/** 終末モード定義 */
-interface TerminalPreset {
-  mode: FilmTerminalMode;
-  label: string;
-  rgb: readonly [number, number, number];
+  /** 火種 X 座標（burn-erosion 用） */
+  emberX: number;
+  /** 火種 Y 座標（burn-erosion 用） */
+  emberY: number;
+  /** 第二火種 X 座標（burn-erosion 用） */
+  ember2X: number;
+  /** 第二火種 Y 座標（burn-erosion 用） */
+  ember2Y: number;
+  /** 横うねり位相（gravity-melt 用） */
+  meltWavePhase: number;
+  /** コマズレ方向（film-slip 用: 0=左, 1=右, 2=上, 3=下） */
+  slipDirection: number;
+  /** 多重露光ゴーストのオフセット X 比（film-slip 用） */
+  ghostOffsetX: number;
+  /** 多重露光ゴーストのオフセット Y 比（film-slip 用） */
+  ghostOffsetY: number;
 }
 
 /** 光漏れレイヤーの事前計算パラメータ */
 interface LightLeakSpec {
-  /** 発生端（0: 左, 1: 右, 2: 上, 3: 下） */
   edge: number;
-  /** 辺上の相対位置（0.0〜1.0） */
   alongRatio: number;
-  /** 楕円の長径（対角線比） */
   radiusRatio: number;
-  /** 扁平率 */
   squash: number;
-  /** 傾き角度（rad） */
   angle: number;
-  /** 発色 RGB */
   rgb: readonly [number, number, number];
-  /** 出現開始しきい値 */
   threshold: number;
-  /** 最大不透明度 */
   maxAlpha: number;
 }
 
-/** フィルム傷の形状種別 */
-type ScratchKind = 'curved' | 'diagonal' | 'dashed';
-
-/** フィルム傷の事前計算パラメータ */
-interface ScratchSpec {
-  /** 傷の形状 */
-  kind: ScratchKind;
-  /** 開始水平位置（0.0〜1.0） */
-  x1Ratio: number;
-  /** 開始垂直位置（0.0〜1.0） */
-  y1Ratio: number;
-  /** 終了水平位置（0.0〜1.0） */
-  x2Ratio: number;
-  /** 終了垂直位置（0.0〜1.0） */
-  y2Ratio: number;
-  /** ベジェ制御点水平位置（0.0〜1.0） */
-  cxRatio: number;
-  /** ベジェ制御点垂直位置（0.0〜1.0） */
-  cyRatio: number;
-  /** 破線セグメント長 */
-  dashLength: number;
-  /** 破線ギャップ長 */
-  dashGap: number;
-  /** 線幅（px） */
-  lineWidth: number;
-  /** 白傷（乳剤剥がれ）か暗傷か */
-  isBright: boolean;
-  /** 出現しきい値（0.0〜0.9） */
-  threshold: number;
-}
-
-/** 有機的シミ／カビ・薬品ムラの事前計算パラメータ */
-interface StainSpec {
-  /** 中心水平位置（0.0〜1.0） */
-  xRatio: number;
-  /** 中心垂直位置（0.0〜1.0） */
-  yRatio: number;
-  /** 基準半径（対角線比） */
-  radiusRatio: number;
-  /** 扁平率 */
-  squash: number;
-  /** 回転角（rad） */
-  angle: number;
-  /** シミ色 RGB */
-  rgb: readonly [number, number, number];
-  /** 最大不透明度 */
-  maxAlpha: number;
-  /** 合成モード */
-  composite: 'multiply' | 'source-over';
-  /** 出現しきい値 */
-  threshold: number;
-}
-
-/** エッジ焼け（端からの侵食）の事前計算パラメータ */
-interface EdgeBurnSpec {
-  /** 辺（0: 左, 1: 右, 2: 上, 3: 下） */
-  edge: number;
-  /** 侵食幅比（0.08〜0.28） */
-  depthRatio: number;
-  /** 焼き色 RGB */
-  rgb: readonly [number, number, number];
-  /** 最大不透明度 */
-  maxAlpha: number;
-  /** 合成モード */
-  composite: 'screen' | 'multiply';
-  /** 出現しきい値 */
-  threshold: number;
-}
-
-/** 微細ダストの事前計算パラメータ */
+/** フィルム傷・水滴・霧ダストパラメータ */
 interface DustSpec {
-  /** 水平位置（0.0〜1.0） */
   xRatio: number;
-  /** 垂直位置（0.0〜1.0） */
   yRatio: number;
-  /** 半径（px） */
   radius: number;
-  /** 回転角（rad） */
   angle: number;
-  /** 扁平率 */
   stretch: number;
-  /** 明点か暗点か */
   isBright: boolean;
-  /** 出現しきい値（0.0〜0.92） */
   threshold: number;
 }
 
-const STYLE_PRESETS: ReadonlyArray<StylePreset> = [
-  {
-    id: 'amber-sunburn',
-    label: '日焼けアンバー',
-    baseTint: [18, 9, -24],
-    desaturateBias: 0,
-    blackLiftBias: 2,
-    grainBias: 0,
-  },
-  {
-    id: 'magenta-fade',
-    label: 'マゼンタ退色',
-    baseTint: [22, -14, 10],
-    desaturateBias: 0.04,
-    blackLiftBias: 4,
-    grainBias: 2,
-  },
-  {
-    id: 'cyan-moss',
-    label: '湿気シアン',
-    baseTint: [-16, 11, 14],
-    desaturateBias: 0.05,
-    blackLiftBias: 3,
-    grainBias: 3,
-  },
-  {
-    id: 'washed-haze',
-    label: '白霞パステル',
-    baseTint: [10, 8, -4],
-    desaturateBias: 0.14,
-    blackLiftBias: 12,
-    grainBias: -4,
-  },
-  {
-    id: 'rough-grain',
-    label: '粗粒子ノスタルジー',
-    baseTint: [12, 6, -12],
-    desaturateBias: 0.16,
-    blackLiftBias: 5,
-    grainBias: 16,
-  },
-];
-
-const TERMINAL_PRESETS: ReadonlyArray<TerminalPreset> = [
-  {
-    mode: 'whiteout',
-    label: '白感光消滅',
-    rgb: [244, 236, 220],
-  },
-  {
-    mode: 'blackout',
-    label: '黒焼損消滅',
-    rgb: [14, 11, 9],
-  },
-  {
-    mode: 'crimson-burn',
-    label: '紅感光消滅',
-    rgb: [218, 74, 34],
-  },
-  {
-    mode: 'emulsion-collapse',
-    label: '乳剤崩壊',
-    rgb: [118, 108, 88],
-  },
-];
-
-/** 拡張された光漏れカラーパレット（アンバー／オレンジ／レッド／マゼンタ／ゴールド／バイオレット） */
+/** 拡張された光漏れカラーパレット */
 const LIGHT_LEAK_PALETTE: ReadonlyArray<readonly [number, number, number]> = [
   [255, 138, 42],
-  [255, 92, 32],
-  [245, 58, 28],
+  [255, 86, 30],
+  [245, 52, 28],
   [255, 84, 148],
   [255, 188, 76],
-  [188, 110, 232],
+  [184, 108, 232],
 ];
 
-/** 有機的シミ・カビカラーパレット（暗褐色／青緑カビ／白濁／赤茶） */
-const STAIN_PALETTE: ReadonlyArray<{
-  rgb: readonly [number, number, number];
-  composite: 'multiply' | 'source-over';
+/** 4アーキタイプの定義一覧 */
+const ARCHETYPE_LIST: ReadonlyArray<{
+  id: FilmDecayArchetype;
+  label: string;
+  moodA: string;
+  moodB: string;
+  blurStart: number;
 }> = [
-  { rgb: [82, 54, 32], composite: 'multiply' },
-  { rgb: [46, 86, 74], composite: 'multiply' },
-  { rgb: [232, 224, 206], composite: 'source-over' },
-  { rgb: [126, 48, 34], composite: 'multiply' },
+  {
+    id: 'burn-erosion',
+    label: '燃え尽き侵食',
+    moodA: '赤熱焦げ',
+    moodB: '灰化崩壊',
+    blurStart: 0.88,
+  },
+  {
+    id: 'gravity-melt',
+    label: '重力メルト',
+    moodA: 'セピア溶出',
+    moodB: 'シアン滲み',
+    blurStart: 0.56,
+  },
+  {
+    id: 'memory-ghost',
+    label: '記憶の残像',
+    moodA: '銀塩スケッチ',
+    moodB: '蒼白霧散',
+    blurStart: 0.80,
+  },
+  {
+    id: 'film-slip',
+    label: 'コマズレ崩壊',
+    moodA: '多重露光',
+    moodB: 'テープ乱れ',
+    blurStart: 0.68,
+  },
 ];
 
 /**
  * 劣化係数を 0.0〜1.0 に安全にクランプする。
- *
- * @param decay 入力劣化値
- * @returns 0.0〜1.0 に正規化された値
  */
 function clampDecay(decay: number): number {
   if (!Number.isFinite(decay)) {
@@ -303,81 +150,72 @@ function clampDecay(decay: number): number {
 }
 
 /**
- * 数値を指定された最小値〜最大値へクランプする。
+ * 数値を指定範囲へクランプする。
  */
 function clampRange(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
 /**
- * シード値からそのフィルム固有の劣化プロファイルを決定的に構築する。
- * 同じシードからは常に同じプロファイルが返り、異なるシードでは色転び・粒子・終末挙動が変化する。
+ * シード値からそのフィルム固有の崩壊アーキタイプと個体パラメータを決定的に生成する。
  *
  * @param seed 32bit シード値
  * @returns フィルム個体別の劣化プロファイル
  */
 export function buildFilmDecayProfile(seed: number): FilmDecayProfile {
   const prng = createPrng(seed);
+  const archIndex = Math.floor(prng() * ARCHETYPE_LIST.length) % ARCHETYPE_LIST.length;
+  const arch = ARCHETYPE_LIST[archIndex];
+  const variantFlag = prng() >= 0.5;
 
-  const styleIndex = Math.floor(prng() * STYLE_PRESETS.length) % STYLE_PRESETS.length;
-  const terminalIndex = Math.floor(prng() * TERMINAL_PRESETS.length) % TERMINAL_PRESETS.length;
+  let tintR = (prng() - 0.5) * 14;
+  let tintG = (prng() - 0.5) * 10;
+  let tintB = (prng() - 0.5) * 14;
 
-  const style = STYLE_PRESETS[styleIndex];
-  const terminal = TERMINAL_PRESETS[terminalIndex];
-
-  const desaturateRate = clampRange(
-    0.36 + style.desaturateBias + prng() * 0.28,
-    0.35,
-    0.78,
-  );
-  const blackLiftMax = clampRange(
-    22 + style.blackLiftBias + prng() * 22,
-    22,
-    56,
-  );
-  const whiteDropMax = clampRange(14 + prng() * 28, 14, 42);
-
-  const tintR = style.baseTint[0] + (prng() - 0.5) * 14;
-  const tintG = style.baseTint[1] + (prng() - 0.5) * 12;
-  const tintB = style.baseTint[2] + (prng() - 0.5) * 14;
-
-  const grainAmplitudeMax = clampRange(
-    28 + style.grainBias + prng() * 26,
-    28,
-    68,
-  );
-  const colorNoiseMix = clampRange(0.05 + prng() * 0.5, 0.05, 0.55);
-
-  const vignetteOffsetX = (prng() - 0.5) * 0.24;
-  const vignetteOffsetY = (prng() - 0.5) * 0.24;
-  const blurStartDecay = 0.45 + prng() * 0.17;
-
-  const mottlingPhaseX = prng() * Math.PI * 2;
-  const mottlingPhaseY = prng() * Math.PI * 2;
-  const mottlingFreqX = 2.0 + prng() * 2.2;
-  const mottlingFreqY = 2.0 + prng() * 2.2;
+  if (arch.id === 'burn-erosion') {
+    tintR += 16;
+    tintG += 6;
+    tintB -= 18;
+  } else if (arch.id === 'gravity-melt') {
+    if (variantFlag) {
+      tintR -= 10;
+      tintG += 8;
+      tintB += 12;
+    } else {
+      tintR += 14;
+      tintG += 8;
+      tintB -= 16;
+    }
+  } else if (arch.id === 'memory-ghost') {
+    tintR -= 6;
+    tintG += 2;
+    tintB += 14;
+  } else {
+    tintR += 10;
+    tintG -= 6;
+    tintB += 8;
+  }
 
   return {
-    styleId: style.id,
-    styleLabel: style.label,
-    terminalMode: terminal.mode,
-    terminalLabel: terminal.label,
-    terminalRgb: terminal.rgb,
-    desaturateRate,
-    blackLiftMax,
-    whiteDropMax,
+    archetype: arch.id,
+    archetypeLabel: arch.label,
+    moodLabel: variantFlag ? arch.moodB : arch.moodA,
+    variantFlag,
     tintR,
     tintG,
     tintB,
-    grainAmplitudeMax,
-    colorNoiseMix,
-    vignetteOffsetX,
-    vignetteOffsetY,
-    blurStartDecay,
-    mottlingPhaseX,
-    mottlingPhaseY,
-    mottlingFreqX,
-    mottlingFreqY,
+    grainAmplitudeMax: 30 + prng() * 34,
+    vignetteOffsetX: (prng() - 0.5) * 0.24,
+    vignetteOffsetY: (prng() - 0.5) * 0.24,
+    blurStartDecay: arch.blurStart,
+    emberX: 0.15 + prng() * 0.7,
+    emberY: 0.15 + prng() * 0.7,
+    ember2X: prng() > 0.5 ? prng() * 0.22 : 0.78 + prng() * 0.22,
+    ember2Y: prng() > 0.5 ? prng() * 0.22 : 0.78 + prng() * 0.22,
+    meltWavePhase: prng() * Math.PI * 2,
+    slipDirection: Math.floor(prng() * 4) % 4,
+    ghostOffsetX: (prng() > 0.5 ? 1 : -1) * (0.04 + prng() * 0.08),
+    ghostOffsetY: (prng() - 0.5) * 0.05,
   };
 }
 
@@ -385,19 +223,60 @@ export function buildFilmDecayProfile(seed: number): FilmDecayProfile {
  * シード値に対応するフィルム劣化傾向の日本語ラベルを返す。
  *
  * @param seed 32bit シード値
- * @returns 「劣化スタイル / 終末モード」形式のラベル
+ * @returns 「崩壊タイプ（サブ個性）」形式の文字列
  */
 export function describeFilmDecayProfile(seed: number): string {
   const profile = buildFilmDecayProfile(seed);
-  return `${profile.styleLabel} / ${profile.terminalLabel}`;
+  return `${profile.archetypeLabel}（${profile.moodLabel}）`;
+}
+
+/**
+ * 決定的な 2D バリューノイズ格子を生成する。
+ */
+function createValueNoiseGrid(seed: number, gridW: number, gridH: number): Float32Array {
+  const prng = createPrng(seed);
+  const grid = new Float32Array(gridW * gridH);
+  for (let i = 0; i < grid.length; i += 1) {
+    grid[i] = prng();
+  }
+  return grid;
+}
+
+/**
+ * 2D バリューノイズ格子をバイリニア補間＋スムーズステップで滑らかにサンプリングする。
+ */
+function sampleValueNoiseGrid(
+  grid: Float32Array,
+  gridW: number,
+  gridH: number,
+  nx: number,
+  ny: number,
+): number {
+  const fx = clampRange(nx, 0, 1) * (gridW - 1);
+  const fy = clampRange(ny, 0, 1) * (gridH - 1);
+  const x0 = Math.floor(fx);
+  const y0 = Math.floor(fy);
+  const x1 = Math.min(gridW - 1, x0 + 1);
+  const y1 = Math.min(gridH - 1, y0 + 1);
+
+  const tx = fx - x0;
+  const ty = fy - y0;
+  const sx = tx * tx * (3 - 2 * tx);
+  const sy = ty * ty * (3 - 2 * ty);
+
+  const v00 = grid[y0 * gridW + x0];
+  const v10 = grid[y0 * gridW + x1];
+  const v01 = grid[y1 * gridW + x0];
+  const v11 = grid[y1 * gridW + x1];
+
+  const top = v00 + (v10 - v00) * sx;
+  const bottom = v01 + (v11 - v01) * sx;
+  return top + (bottom - top) * sy;
 }
 
 /**
  * パース済み `.film` データ内の画像本体をデコードし、
  * 再描画キャッシュ用の未加工 `ImageData` を生成する。
- *
- * @param parsed `decodeFilm` で取得したパース済みデータ
- * @returns 未加工の `ImageData` と画像寸法
  */
 export async function decodeFilmImageToImageData(
   parsed: ParsedFilm,
@@ -412,7 +291,6 @@ export async function decodeFilmImageToImageData(
     throw new Error('Canvas を利用できない環境のため画像をデコードできません。');
   }
 
-  // サブ配列ビューや外部変更の影響を受けない独立したバッファへ複製してから Blob 化する
   const safeBytes = new Uint8Array(parsed.imageData);
   const blob = new Blob([safeBytes], { type: parsed.header.mimeType });
 
@@ -451,25 +329,530 @@ export async function decodeFilmImageToImageData(
       height,
     };
   } finally {
-    // 必ず ImageBitmap を解放し、連続プレビュー時のメモリリークを防止する
     bitmap.close();
   }
 }
 
 /**
- * フィルムのピクセル単位エフェクト（トイカメラ補正＋個体別経年劣化＋終末崩壊＋粒子）を適用する純粋関数。
+ * アニメーション描画向けに長辺が maxLongEdge を超える画像を軽量縮小したキャッシュを返す。
+ * すでに maxLongEdge 以下の場合は元オブジェクトをそのまま返す。
+ */
+export function createDownscaledFilmImage(
+  decoded: DecodedFilmImage,
+  maxLongEdge: number = 560,
+): DecodedFilmImage {
+  const longEdge = Math.max(decoded.width, decoded.height);
+  if (longEdge <= maxLongEdge || typeof document === 'undefined') {
+    return decoded;
+  }
+
+  const scale = maxLongEdge / longEdge;
+  const targetWidth = Math.max(2, Math.round(decoded.width * scale));
+  const targetHeight = Math.max(2, Math.round(decoded.height * scale));
+
+  const srcCanvas = document.createElement('canvas');
+  srcCanvas.width = decoded.width;
+  srcCanvas.height = decoded.height;
+  const srcCtx = srcCanvas.getContext('2d');
+
+  const dstCanvas = document.createElement('canvas');
+  dstCanvas.width = targetWidth;
+  dstCanvas.height = targetHeight;
+  const dstCtx = dstCanvas.getContext('2d');
+
+  if (!srcCtx || !dstCtx) {
+    return decoded;
+  }
+
+  srcCtx.putImageData(decoded.imageData, 0, 0);
+  dstCtx.imageSmoothingEnabled = true;
+  dstCtx.imageSmoothingQuality = 'high';
+  dstCtx.drawImage(srcCanvas, 0, 0, targetWidth, targetHeight);
+
+  return {
+    imageData: dstCtx.getImageData(0, 0, targetWidth, targetHeight),
+    width: targetWidth,
+    height: targetHeight,
+  };
+}
+
+/**
+ * 常時適用するトイカメラ基礎トーンを適用した作業バッファを作る。
+ */
+function buildBaseToyCameraBuffer(
+  sourcePixels: Uint8ClampedArray,
+  pixelCount: number,
+): Float32Array {
+  const base = new Float32Array(pixelCount * 3);
+  const baseContrast = 1.08;
+  const baseWarmR = 5;
+  const baseWarmG = 2;
+  const baseWarmB = -5;
+
+  for (let i = 0; i < pixelCount; i += 1) {
+    const srcOff = i * 4;
+    const dstOff = i * 3;
+    const r = (sourcePixels[srcOff] - 128) * baseContrast + 128 + baseWarmR;
+    const g = (sourcePixels[srcOff + 1] - 128) * baseContrast + 128 + baseWarmG;
+    const b = (sourcePixels[srcOff + 2] - 128) * baseContrast + 128 + baseWarmB;
+
+    base[dstOff] = r < 0 ? 0 : r > 255 ? 255 : r;
+    base[dstOff + 1] = g < 0 ? 0 : g > 255 ? 255 : g;
+    base[dstOff + 2] = b < 0 ? 0 : b > 255 ? 255 : b;
+  }
+  return base;
+}
+
+/**
+ * ① 燃え尽き侵食（burn-erosion）:
+ * 画面の4辺およびシード配置の火種から、fBm ノイズのギザギザな輪郭で焼け焦げ・赤熱縁・炭化灰へ侵食する。
+ * `decay = 1.0` では全領域の margin が 0 以下となり、炭と灰だけが残る。
+ */
+function applyBurnErosion(
+  base: Float32Array,
+  sourcePixels: Uint8ClampedArray,
+  output: Uint8ClampedArray,
+  width: number,
+  height: number,
+  decay: number,
+  seed: number,
+  profile: FilmDecayProfile,
+): void {
+  const coarse = createValueNoiseGrid((seed ^ 0x13579bdf) >>> 0, 22, 22);
+  const fine = createValueNoiseGrid((seed ^ 0x2468ace0) >>> 0, 48, 48);
+
+  const threshold = Math.pow(decay, 1.12) * 1.16;
+  const grainAmp = decay * profile.grainAmplitudeMax;
+  let rngState = seed >>> 0;
+
+  for (let y = 0; y < height; y += 1) {
+    const ny = y / Math.max(1, height - 1);
+    const edgeDistY = Math.min(ny, 1 - ny);
+
+    for (let x = 0; x < width; x += 1) {
+      const nx = x / Math.max(1, width - 1);
+      const edgeDistX = Math.min(nx, 1 - nx);
+
+      // 4辺からの距離 + 火種点からの距離
+      const borderDist = Math.min(edgeDistX, edgeDistY) * 2.0; // [0..1]
+      const hotspot1 = Math.hypot(nx - profile.emberX, ny - profile.emberY) * 1.15;
+      const hotspot2 = Math.hypot(nx - profile.ember2X, ny - profile.ember2Y) * 1.35;
+      const baseDist = Math.min(borderDist, hotspot1, hotspot2);
+
+      // 2オクターブ fBm でギザギザした紙の燃え輪郭を生成
+      const n1 = sampleValueNoiseGrid(coarse, 22, 22, nx, ny);
+      const n2 = sampleValueNoiseGrid(fine, 48, 48, nx, ny);
+      const fbm = n1 * 0.68 + n2 * 0.32;
+
+      const burnField = clampRange(baseDist * 0.62 + fbm * 0.38, 0, 1);
+      const margin = burnField - threshold;
+
+      rngState = nextUint32(rngState);
+      const triNoise = ((rngState >>> 16) / 65535 + (rngState & 0xffff) / 65535 - 1);
+
+      const idx = y * width + x;
+      const bOff = idx * 3;
+      const outOff = idx * 4;
+
+      let r = base[bOff];
+      let g = base[bOff + 1];
+      let b = base[bOff + 2];
+
+      if (margin > 0.16) {
+        // 未燃域：温かいセピア褪色とフィルム粒子で鮮明に対比を残す
+        const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+        const fade = decay * 0.32;
+        r = r + (luma - r) * fade + decay * profile.tintR * 0.65;
+        g = g + (luma - g) * fade + decay * profile.tintG * 0.65;
+        b = b + (luma - b) * fade + decay * profile.tintB * 0.65;
+        const grain = triNoise * grainAmp * 0.7;
+        r += grain;
+        g += grain;
+        b += grain;
+      } else if (margin > 0.05) {
+        // スコーチ帯：紙が茶褐色に焦げて暗くなる
+        const scorchT = 1 - (margin - 0.05) / 0.11;
+        r = r * (1 - scorchT * 0.68) + 64 * scorchT + triNoise * 16;
+        g = g * (1 - scorchT * 0.78) + 34 * scorchT + triNoise * 12;
+        b = b * (1 - scorchT * 0.88) + 14 * scorchT + triNoise * 10;
+      } else if (margin > 0) {
+        // 赤熱・オレンジの焼け縁（ember edge）
+        const emberT = 1 - margin / 0.05;
+        const glow = Math.sin(emberT * Math.PI);
+        if (profile.variantFlag) {
+          // 灰化サブ個性：白っぽい高温灰縁
+          r = 165 + glow * 75 + triNoise * 26;
+          g = 110 + glow * 70 + triNoise * 22;
+          b = 64 + glow * 40 + triNoise * 18;
+        } else {
+          // 赤熱焦げサブ個性：鮮やかな炎オレンジ
+          r = 215 + glow * 40 + triNoise * 24;
+          g = 76 + glow * 86 + triNoise * 20;
+          b = 18 + glow * 26 + triNoise * 14;
+        }
+      } else {
+        // 完全に焼け落ちた炭・灰テクスチャ
+        const ashSpeck = (rngState & 0xff) > 236 ? 42 : 0;
+        const ashBase = profile.variantFlag ? 34 : 18;
+        const charVar = fbm * 18 + triNoise * 16 + ashSpeck;
+        r = ashBase + charVar;
+        g = ashBase - 2 + charVar * 0.92;
+        b = ashBase - 3 + charVar * 0.85;
+      }
+
+      output[outOff] = r;
+      output[outOff + 1] = g;
+      output[outOff + 2] = b;
+      output[outOff + 3] = sourcePixels[outOff + 3];
+    }
+  }
+}
+
+/**
+ * ② 重力メルト（gravity-melt）:
+ * ピクセルが重力方向（下向き）に垂れ落ち、列ごとの指数平滑化で絵具のように溶け混ざる。
+ * `decay > 0.72` で化学溶出カラーへ完全に溶け合い、最後は抽象的な縦筋だけが残る。
+ */
+function applyGravityMelt(
+  base: Float32Array,
+  sourcePixels: Uint8ClampedArray,
+  output: Uint8ClampedArray,
+  width: number,
+  height: number,
+  decay: number,
+  seed: number,
+  profile: FilmDecayProfile,
+): void {
+  const prng = createPrng((seed ^ 0x51a7c0de) >>> 0);
+  const dripSpeed = new Float32Array(width);
+  const colDelay = new Float32Array(width);
+
+  // 滑らかな縦筋と突発的な雫ストリークを列ごとに生成
+  const streakCount = 4 + Math.floor(prng() * 7);
+  const streakCenters: number[] = [];
+  const streakWidths: number[] = [];
+  for (let s = 0; s < streakCount; s += 1) {
+    streakCenters.push(prng());
+    streakWidths.push(0.012 + prng() * 0.035);
+  }
+
+  for (let x = 0; x < width; x += 1) {
+    const nx = x / Math.max(1, width - 1);
+    const wave =
+      0.5 +
+      0.26 * Math.sin(nx * Math.PI * 5 + profile.meltWavePhase) +
+      0.16 * Math.cos(nx * Math.PI * 13 + profile.meltWavePhase * 1.7);
+    let streakBoost = 0;
+    for (let s = 0; s < streakCount; s += 1) {
+      const dist = (nx - streakCenters[s]) / streakWidths[s];
+      streakBoost += Math.exp(-dist * dist) * 0.75;
+    }
+    dripSpeed[x] = clampRange(wave * 0.65 + prng() * 0.35 + streakBoost, 0.15, 1.8);
+    colDelay[x] = prng() * 0.25;
+  }
+
+  const collapseProgress = decay <= 0.72 ? 0 : Math.pow((decay - 0.72) / 0.28, 1.45);
+  const imageSurvival = 1 - collapseProgress * 0.985;
+  const terminalMix = 1 - imageSurvival;
+  const termRgb: readonly [number, number, number] = profile.variantFlag
+    ? [72, 108, 102] // シアン滲み溶出
+    : [168, 142, 104]; // セピア乳剤溶出
+
+  const grainAmp = decay * profile.grainAmplitudeMax;
+  let rngState = (seed ^ 0x99887766) >>> 0;
+
+  for (let x = 0; x < width; x += 1) {
+    const colProgress = clampRange((decay - colDelay[x] * 0.4) / 0.9, 0, 1);
+    const maxDropPx = Math.pow(colProgress, 1.35) * height * 0.62 * dripSpeed[x];
+    // 指数平滑化係数：大きいほど絵具が下へ伸びて混ざる
+    const meltFactor = clampRange(Math.pow(decay, 1.2) * 0.91, 0, 0.94);
+
+    let emaR = base[x * 3];
+    let emaG = base[x * 3 + 1];
+    let emaB = base[x * 3 + 2];
+
+    for (let y = 0; y < height; y += 1) {
+      const ny = y / Math.max(1, height - 1);
+      // 上部ほど垂れ始まりやすく、下部へ押し流される
+      const localDrop = maxDropPx * (0.35 + 0.65 * ny);
+      const lateralWave =
+        Math.sin(ny * Math.PI * 4 + profile.meltWavePhase + x * 0.02) *
+        Math.pow(decay, 1.6) *
+        width *
+        0.035;
+
+      const srcX = clampRange(Math.round(x + lateralWave), 0, width - 1);
+      const srcY = clampRange(Math.round(y - localDrop), 0, height - 1);
+      const srcOff = (srcY * width + srcX) * 3;
+
+      const sr = base[srcOff];
+      const sg = base[srcOff + 1];
+      const sb = base[srcOff + 2];
+
+      emaR = emaR * meltFactor + sr * (1 - meltFactor);
+      emaG = emaG * meltFactor + sg * (1 - meltFactor);
+      emaB = emaB * meltFactor + sb * (1 - meltFactor);
+
+      // 溶け出した色＋褪色シフト
+      const luma = 0.299 * emaR + 0.587 * emaG + 0.114 * emaB;
+      const desat = decay * 0.35;
+      let r = emaR + (luma - emaR) * desat + decay * profile.tintR * 0.7;
+      let g = emaG + (luma - emaG) * desat + decay * profile.tintG * 0.7;
+      let b = emaB + (luma - emaB) * desat + decay * profile.tintB * 0.7;
+
+      if (collapseProgress > 0) {
+        const streakTint = (dripSpeed[x] - 0.8) * 18 * collapseProgress;
+        r = r * imageSurvival + (termRgb[0] + streakTint) * terminalMix;
+        g = g * imageSurvival + (termRgb[1] + streakTint * 0.9) * terminalMix;
+        b = b * imageSurvival + (termRgb[2] + streakTint * 0.8) * terminalMix;
+      }
+
+      rngState = nextUint32(rngState);
+      const triNoise = ((rngState >>> 16) / 65535 + (rngState & 0xffff) / 65535 - 1);
+      const grain = triNoise * grainAmp * (0.6 + collapseProgress * 0.6);
+
+      const outOff = (y * width + x) * 4;
+      output[outOff] = r + grain;
+      output[outOff + 1] = g + grain;
+      output[outOff + 2] = b + grain;
+      output[outOff + 3] = sourcePixels[outOff + 3];
+    }
+  }
+}
+
+/**
+ * ③ 記憶の残像（memory-ghost）:
+ * 色の抜けたソラリゼーション調を経て、面の情報が沈み「エッジ（輪郭線）」だけが銀白スケッチのように浮かび上がり、
+ * 最期はノイズに食われて霧散して消えていく。
+ */
+function applyMemoryGhost(
+  base: Float32Array,
+  sourcePixels: Uint8ClampedArray,
+  output: Uint8ClampedArray,
+  width: number,
+  height: number,
+  decay: number,
+  seed: number,
+  profile: FilmDecayProfile,
+): void {
+  const pixelCount = width * height;
+  const lumaGrid = new Float32Array(pixelCount);
+  for (let i = 0; i < pixelCount; i += 1) {
+    const bOff = i * 3;
+    lumaGrid[i] = 0.299 * base[bOff] + 0.587 * base[bOff + 1] + 0.114 * base[bOff + 2];
+  }
+
+  const dissolveGrid = createValueNoiseGrid((seed ^ 0x7711aa33) >>> 0, 28, 28);
+
+  // 面の消失進行（0.32 -> 0.86 で面が背景霧/闇へ沈む）
+  const surfaceFade = clampRange((decay - 0.25) / 0.60, 0, 1);
+  // 輪郭スケッチの出現と終末霧散（0.30 で立ち上がり、0.84 以降で消滅）
+  const edgeRise = clampRange((decay - 0.28) / 0.30, 0, 1);
+  const edgeVanish = decay <= 0.82 ? 1 : clampRange(1 - (decay - 0.82) / 0.18, 0, 1);
+  const edgeStrength = edgeRise * edgeVanish;
+
+  // 終盤の完全崩壊
+  const collapseProgress = decay <= 0.78 ? 0 : Math.pow((decay - 0.78) / 0.22, 1.4);
+  const baseSurvival = (1 - surfaceFade * 0.92) * (1 - collapseProgress * 0.985);
+
+  const isFogVariant = profile.variantFlag;
+  const bgRgb: readonly [number, number, number] = isFogVariant
+    ? [226, 224, 218] // 蒼白霧散
+    : [14, 17, 26]; // 暗黒銀塩スケッチ
+  const edgeColor: readonly [number, number, number] = isFogVariant
+    ? [46, 54, 68]
+    : [222, 232, 248];
+
+  const grainAmp = decay * profile.grainAmplitudeMax * 0.9;
+  let rngState = (seed ^ 0x33445566) >>> 0;
+
+  for (let y = 0; y < height; y += 1) {
+    const ny = y / Math.max(1, height - 1);
+    const yPrev = y > 0 ? y - 1 : 0;
+    const yNext = y < height - 1 ? y + 1 : height - 1;
+
+    for (let x = 0; x < width; x += 1) {
+      const nx = x / Math.max(1, width - 1);
+      const xPrev = x > 0 ? x - 1 : 0;
+      const xNext = x < width - 1 ? x + 1 : width - 1;
+
+      const idx = y * width + x;
+      const bOff = idx * 3;
+      const outOff = idx * 4;
+
+      let r = base[bOff];
+      let g = base[bOff + 1];
+      let b = base[bOff + 2];
+
+      // 軽いソラリゼーション（高輝度が部分的に反転する記憶の揺らぎ）
+      const solarizeMix = clampRange(decay * 0.45, 0, 0.4);
+      const luma = lumaGrid[idx];
+      if (luma > 145) {
+        const invFactor = ((luma - 145) / 110) * solarizeMix;
+        r = r * (1 - invFactor) + (255 - r) * invFactor;
+        g = g * (1 - invFactor) + (255 - g) * invFactor;
+        b = b * (1 - invFactor) + (255 - b) * invFactor;
+      }
+
+      // 冷たく褪せたノスタルジー調
+      const desat = Math.min(0.85, decay * 0.72);
+      r = r + (luma - r) * desat + decay * profile.tintR * 0.6;
+      g = g + (luma - g) * desat + decay * profile.tintG * 0.6;
+      b = b + (luma - b) * desat + decay * profile.tintB * 0.6;
+
+      // 高速エッジ検出（中央差分）
+      const gx = Math.abs(lumaGrid[y * width + xNext] - lumaGrid[y * width + xPrev]);
+      const gy = Math.abs(lumaGrid[yNext * width + x] - lumaGrid[yPrev * width + x]);
+      const edgeMag = clampRange((gx + gy - 14) / 72, 0, 1);
+
+      // 2Dノイズによる輪郭線の途切れ・霧散マスク
+      const dissolveNoise = sampleValueNoiseGrid(dissolveGrid, 28, 28, nx, ny);
+      const dissolveMask =
+        decay <= 0.65
+          ? 1
+          : clampRange((dissolveNoise - (decay - 0.65) * 2.2) * 2.5 + 0.5, 0, 1);
+
+      const finalEdge = edgeMag * edgeStrength * dissolveMask;
+
+      // 面を背景へ沈め、輪郭スケッチを乗せる
+      r = r * baseSurvival + bgRgb[0] * (1 - baseSurvival);
+      g = g * baseSurvival + bgRgb[1] * (1 - baseSurvival);
+      b = b * baseSurvival + bgRgb[2] * (1 - baseSurvival);
+
+      r = r * (1 - finalEdge) + edgeColor[0] * finalEdge;
+      g = g * (1 - finalEdge) + edgeColor[1] * finalEdge;
+      b = b * (1 - finalEdge) + edgeColor[2] * finalEdge;
+
+      rngState = nextUint32(rngState);
+      const triNoise = ((rngState >>> 16) / 65535 + (rngState & 0xffff) / 65535 - 1);
+      const grain = triNoise * grainAmp;
+
+      output[outOff] = r + grain;
+      output[outOff + 1] = g + grain;
+      output[outOff + 2] = b + grain;
+      output[outOff + 3] = sourcePixels[outOff + 3];
+    }
+  }
+}
+
+/**
+ * ④ コマズレ崩壊（film-slip）:
+ * RGB 色ズレ・多重露光ゴースト・水平帯の引き裂き（フィルム噛み込み／トラッキング乱れ）で崩壊する。
+ */
+function applyFilmSlip(
+  base: Float32Array,
+  sourcePixels: Uint8ClampedArray,
+  output: Uint8ClampedArray,
+  width: number,
+  height: number,
+  decay: number,
+  seed: number,
+  profile: FilmDecayProfile,
+): void {
+  const prng = createPrng((seed ^ 0x4242cafe) >>> 0);
+
+  // 行ごとの水平ズレ・スミア（引き伸ばし）テーブルを構築
+  const rowShiftX = new Float32Array(height);
+  const rowTearStrength = new Float32Array(height);
+
+  let yCursor = 0;
+  while (yCursor < height) {
+    const bandHeight = Math.max(2, Math.floor((0.01 + prng() * 0.065) * height));
+    const bandThreshold = Math.pow(prng(), 0.9) * 0.72;
+    const bandShift = (prng() > 0.5 ? 1 : -1) * (0.03 + prng() * 0.22) * width;
+    const isTornBand = prng() > 0.45;
+    const endY = Math.min(height, yCursor + bandHeight);
+
+    if (decay > bandThreshold) {
+      const bandProgress = (decay - bandThreshold) / (1 - bandThreshold);
+      const shiftAmount = bandShift * Math.pow(bandProgress, 1.25);
+      const tearAmount = isTornBand ? clampRange(bandProgress * 1.1, 0, 1) : 0;
+      for (let y = yCursor; y < endY; y += 1) {
+        rowShiftX[y] = shiftAmount;
+        rowTearStrength[y] = tearAmount;
+      }
+    }
+    yCursor = endY;
+  }
+
+  // RGB チャンネル分離シフト量
+  const chromaShiftPx = Math.round(Math.pow(decay, 1.3) * Math.max(2, width * 0.03));
+  // 多重露光ゴーストオフセット
+  const ghostDx = Math.round(profile.ghostOffsetX * width * (0.4 + decay * 0.9));
+  const ghostDy = Math.round(profile.ghostOffsetY * height * (0.4 + decay * 0.9));
+  const ghostBlend = clampRange(decay * 0.42, 0, 0.42);
+
+  // 終末崩壊（decay > 0.70）
+  const collapseProgress = decay <= 0.70 ? 0 : Math.pow((decay - 0.70) / 0.30, 1.45);
+  const imageSurvival = 1 - collapseProgress * 0.985;
+  const terminalMix = 1 - imageSurvival;
+  const termRgb: readonly [number, number, number] = profile.variantFlag
+    ? [28, 30, 38] // テープ暗転ノイズ
+    : [196, 178, 162]; // 感光オーバー露出
+
+  const grainAmp = decay * profile.grainAmplitudeMax * (1 + collapseProgress * 0.8);
+  let rngState = (seed ^ 0xdead0001) >>> 0;
+
+  for (let y = 0; y < height; y += 1) {
+    const shiftX = Math.round(rowShiftX[y]);
+    const tear = rowTearStrength[y];
+    const scanlineDim = profile.variantFlag && y % 3 === 0 ? 1 - decay * 0.25 : 1;
+
+    // 引き裂き帯の横引き伸ばし用サンプル間隔
+    const smearChunk = Math.max(1, Math.round(1 + tear * width * 0.14));
+
+    for (let x = 0; x < width; x += 1) {
+      const snappedX = tear > 0.15 ? Math.floor(x / smearChunk) * smearChunk : x;
+      const baseX = ((snappedX + shiftX) % width + width) % width;
+
+      const rX = clampRange(baseX - chromaShiftPx, 0, width - 1);
+      const gX = clampRange(baseX, 0, width - 1);
+      const bX = clampRange(baseX + chromaShiftPx, 0, width - 1);
+
+      let r = base[(y * width + rX) * 3];
+      let g = base[(y * width + gX) * 3 + 1];
+      let b = base[(y * width + bX) * 3 + 2];
+
+      // 多重露光ゴースト加算（終末崩壊前まで）
+      if (ghostBlend > 0) {
+        const gx = clampRange(x + ghostDx, 0, width - 1);
+        const gy = clampRange(y + ghostDy, 0, height - 1);
+        const gOff = (gy * width + gx) * 3;
+        r = r * (1 - ghostBlend * 0.5) + base[gOff] * ghostBlend * 0.75;
+        g = g * (1 - ghostBlend * 0.5) + base[gOff + 1] * ghostBlend * 0.75;
+        b = b * (1 - ghostBlend * 0.5) + base[gOff + 2] * ghostBlend * 0.75;
+      }
+
+      // 褪色とカラーシフト
+      const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+      const desat = decay * 0.38;
+      r = (r + (luma - r) * desat + decay * profile.tintR * 0.7) * scanlineDim;
+      g = (g + (luma - g) * desat + decay * profile.tintG * 0.7) * scanlineDim;
+      b = (b + (luma - b) * desat + decay * profile.tintB * 0.7) * scanlineDim;
+
+      if (collapseProgress > 0) {
+        const bandStatic = ((rngState >>> 12) & 0x3f) - 32;
+        r = r * imageSurvival + (termRgb[0] + bandStatic * tear) * terminalMix;
+        g = g * imageSurvival + (termRgb[1] + bandStatic * tear) * terminalMix;
+        b = b * imageSurvival + (termRgb[2] + bandStatic * tear) * terminalMix;
+      }
+
+      rngState = nextUint32(rngState);
+      const triNoise = ((rngState >>> 16) / 65535 + (rngState & 0xffff) / 65535 - 1);
+      const grain = triNoise * grainAmp;
+
+      const outOff = (y * width + x) * 4;
+      output[outOff] = r + grain;
+      output[outOff + 1] = g + grain;
+      output[outOff + 2] = b + grain;
+      output[outOff + 3] = sourcePixels[outOff + 3];
+    }
+  }
+}
+
+/**
+ * フィルムのピクセル単位エフェクト（常時トイカメラ補正＋シード別4アーキタイプ崩壊）を適用する純粋関数。
  * 元配列 `sourcePixels` は一切変更せず、新しい `Uint8ClampedArray` を返す。
- *
- * アルゴリズム構成:
- * 1. 常時適用（トイカメラ基礎トーン）:
- *    - 中心値 128 を基準に軽いコントラスト強調（1.08倍）＋軽い暖色シフトを付与。
- * 2. 経年劣化（`decay` > 0、シード固有の `FilmDecayProfile` を使用）:
- *    - 色褪せ（彩度低下）・黒浮き・白沈み・スタイル別カラーシフト（黄変／マゼンタ／シアン等）。
- *    - 終末崩壊カーブ（`decay > 0.65` で急激に進行）:
- *      `collapseProgress = ((decay - 0.65) / 0.35)^1.55` に応じて元画像の残存率を最大 1.5% まで減衰させ、
- *      低周波の空間ムラ（シード由来の位相 `sin/cos`）を伴いながら終末ベースカラーへ飲み込まれる。
- *      `decay = 1.0`（寿命到達）では被写体が判別不能なレベルまで完全に崩壊する。
- *    - フィルム粒子ノイズ: 32bit 安全 LCG（`nextUint32`）で輝度ノイズ＋カラーノイズ混入を生成。
  *
  * @param sourcePixels 未加工の RGBA ピクセル配列
  * @param width 画像の幅（px）
@@ -493,103 +876,33 @@ export function applyFilmPixelEffects(
   const pixelCount = Math.min(Math.floor(sourcePixels.length / 4), safeWidth * safeHeight);
   const decay = clampDecay(options.decay);
 
-  // 常時適用するトイカメラ風の軽いコントラストと暖色シフト定数
-  const baseContrast = 1.08;
-  const baseWarmR = 5;
-  const baseWarmG = 2;
-  const baseWarmB = -5;
+  const base = buildBaseToyCameraBuffer(sourcePixels, pixelCount);
 
-  const profile = buildFilmDecayProfile(options.seed);
-  const desaturateAmount = decay * profile.desaturateRate;
-  const blackLift = decay * profile.blackLiftMax;
-  const whiteDrop = decay * profile.whiteDropMax;
-  const rangeScale = Math.max(0.1, (255 - blackLift - whiteDrop) / 255);
-
-  const tintR = decay * profile.tintR;
-  const tintG = decay * profile.tintG;
-  const tintB = decay * profile.tintB;
-
-  // 終盤（decay > 0.65）から寿命限界（decay = 1.0）に向けて像が完全に崩れていくカーブ
-  const collapseProgress = decay <= 0.65 ? 0 : Math.pow((decay - 0.65) / 0.35, 1.55);
-  const imageSurvival = 1 - collapseProgress * 0.985;
-  const terminalMix = 1 - imageSurvival;
-  const [termR, termG, termB] = profile.terminalRgb;
-
-  // 終末崩壊中は粒子・荒れも強く残し、生きたフィルムの残骸感を演出する
-  const grainAmplitude = decay * profile.grainAmplitudeMax * (1 + collapseProgress * 0.55);
-  const colorNoiseMix = profile.colorNoiseMix;
-  const mottlingAmp = collapseProgress * 12;
-
-  let rngState = options.seed >>> 0;
-
-  for (let i = 0; i < pixelCount; i += 1) {
-    const offset = i * 4;
-
-    // 1. 常時適用: トイカメラ風コントラスト補正＋暖色シフト
-    let r = (sourcePixels[offset] - 128) * baseContrast + 128 + baseWarmR;
-    let g = (sourcePixels[offset + 1] - 128) * baseContrast + 128 + baseWarmG;
-    let b = (sourcePixels[offset + 2] - 128) * baseContrast + 128 + baseWarmB;
-
-    r = r < 0 ? 0 : r > 255 ? 255 : r;
-    g = g < 0 ? 0 : g > 255 ? 255 : g;
-    b = b < 0 ? 0 : b > 255 ? 255 : b;
-
-    // 同一シードで決まった粒子パターンを保つため、LCG は毎ピクセル決定的に進行させる
-    rngState = nextUint32(rngState);
-
-    if (decay > 0) {
-      // 2a. 彩度低下（輝度成分への線形補間）
-      const luma = 0.299 * r + 0.587 * g + 0.114 * b;
-      r = r + (luma - r) * desaturateAmount;
-      g = g + (luma - g) * desaturateAmount;
-      b = b + (luma - b) * desaturateAmount;
-
-      // 2b. 黒浮き・白沈み（階調レンジの圧縮）
-      r = blackLift + r * rangeScale;
-      g = blackLift + g * rangeScale;
-      b = blackLift + b * rangeScale;
-
-      // 2c. 個体別カラーシフト（黄変／マゼンタ／シアン等）
-      r += tintR;
-      g += tintG;
-      b += tintB;
-
-      // 2d. 終末崩壊ブレンド＋アナログ空間ムラ（decay = 1.0 で元画像は 1.5% 以下まで消失）
-      if (collapseProgress > 0) {
-        const px = i % safeWidth;
-        const py = Math.floor(i / safeWidth);
-        const nx = px / safeWidth;
-        const ny = py / safeHeight;
-        const mottleWave =
-          Math.sin(nx * Math.PI * profile.mottlingFreqX + profile.mottlingPhaseX) *
-          Math.cos(ny * Math.PI * profile.mottlingFreqY + profile.mottlingPhaseY);
-        const mottleOffset = mottleWave * mottlingAmp;
-
-        r = r * imageSurvival + (termR + mottleOffset) * terminalMix;
-        g = g * imageSurvival + (termG + mottleOffset * 0.85) * terminalMix;
-        b = b * imageSurvival + (termB + mottleOffset * 0.7) * terminalMix;
-      }
-
-      // 2e. フィルム粒子ノイズ（輝度三角分布＋チャンネル別カラーノイズ揺らぎ）
-      const upperNorm = (rngState >>> 16) / 65535;
-      const lowerNorm = (rngState & 0xffff) / 65535;
-      const baseGrain = (upperNorm + lowerNorm - 1) * grainAmplitude;
-
-      const chromaR = (((rngState >>> 8) & 0xff) / 127.5 - 1) * grainAmplitude;
-      const chromaG = (((rngState >>> 4) & 0xff) / 127.5 - 1) * grainAmplitude;
-      const chromaB = ((rngState & 0xff) / 127.5 - 1) * grainAmplitude;
-
-      const lumaWeight = 1 - colorNoiseMix;
-      r += baseGrain * lumaWeight + chromaR * colorNoiseMix;
-      g += baseGrain * lumaWeight + chromaG * colorNoiseMix;
-      b += baseGrain * lumaWeight + chromaB * colorNoiseMix;
+  if (decay === 0) {
+    for (let i = 0; i < pixelCount; i += 1) {
+      const bOff = i * 3;
+      const outOff = i * 4;
+      output[outOff] = base[bOff];
+      output[outOff + 1] = base[bOff + 1];
+      output[outOff + 2] = base[bOff + 2];
+      output[outOff + 3] = sourcePixels[outOff + 3];
     }
-
-    output[offset] = r;
-    output[offset + 1] = g;
-    output[offset + 2] = b;
-    // アルファチャンネルは元の値をそのまま保持する
-    output[offset + 3] = sourcePixels[offset + 3];
+  } else {
+    const profile = buildFilmDecayProfile(options.seed);
+    switch (profile.archetype) {
+      case 'burn-erosion':
+        applyBurnErosion(base, sourcePixels, output, safeWidth, safeHeight, decay, options.seed, profile);
+        break;
+      case 'gravity-melt':
+        applyGravityMelt(base, sourcePixels, output, safeWidth, safeHeight, decay, options.seed, profile);
+        break;
+      case 'memory-ghost':
+        applyMemoryGhost(base, sourcePixels, output, safeWidth, safeHeight, decay, options.seed, profile);
+        break;
+      case 'film-slip':
+        applyFilmSlip(base, sourcePixels, output, safeWidth, safeHeight, decay, options.seed, profile);
+        break;
+    }
   }
 
   // 端数バイトがある場合に備え残余データも非破壊コピーする
@@ -601,129 +914,7 @@ export function applyFilmPixelEffects(
 }
 
 /**
- * シード値と劣化プロファイルから、光漏れ・不定形傷・有機的シミ・エッジ焼け・ダストの幾何配置を決定的に生成する。
- * 個数や出現しきい値自体をシードからランダム化するため、フィルムごとに全く異なる劣化ストーリーが進行する。
- *
- * @param seed 32bit シード値
- * @param profile 事前生成されたフィルムプロファイル
- * @returns オーバーレイ描画パラメータ群
- */
-function buildOverlaySpecs(
-  seed: number,
-  profile: FilmDecayProfile,
-): {
-  lightLeaks: LightLeakSpec[];
-  scratches: ScratchSpec[];
-  stains: StainSpec[];
-  edgeBurns: EdgeBurnSpec[];
-  dusts: DustSpec[];
-} {
-  // ピクセルエフェクト等と独立した乱数シーケンスにするためシードを軽く撹拌する
-  const prng = createPrng((seed ^ 0xa5a55a5a) >>> 0);
-
-  // 1. 光漏れ（0〜4個、紅感光/白感光終末時は最低2個）
-  const minLeaks =
-    profile.terminalMode === 'crimson-burn' || profile.terminalMode === 'whiteout' ? 2 : 0;
-  const leakCount = minLeaks + Math.floor(prng() * (5 - minLeaks));
-  const lightLeaks: LightLeakSpec[] = [];
-  for (let i = 0; i < leakCount; i += 1) {
-    const paletteIndex = Math.floor(prng() * LIGHT_LEAK_PALETTE.length) % LIGHT_LEAK_PALETTE.length;
-    lightLeaks.push({
-      edge: Math.floor(prng() * 4) % 4,
-      alongRatio: 0.08 + prng() * 0.84,
-      radiusRatio: 0.25 + prng() * 0.36,
-      squash: 0.45 + prng() * 0.65,
-      angle: (prng() - 0.5) * 1.4,
-      rgb: LIGHT_LEAK_PALETTE[paletteIndex],
-      threshold: Math.pow(prng(), 0.85) * 0.65,
-      maxAlpha: 0.36 + prng() * 0.42,
-    });
-  }
-
-  // 2. フィルム傷（0〜9本、曲線・斜め・途切れ傷をランダム配置）
-  const scratchCount = Math.floor(prng() * 10);
-  const scratches: ScratchSpec[] = [];
-  const scratchKinds: ReadonlyArray<ScratchKind> = ['curved', 'diagonal', 'dashed'];
-  for (let i = 0; i < scratchCount; i += 1) {
-    const kind = scratchKinds[Math.floor(prng() * scratchKinds.length) % scratchKinds.length];
-    const x1Ratio = 0.03 + prng() * 0.94;
-    const y1Ratio = prng() * 0.85;
-    const dx = (prng() - 0.5) * (kind === 'diagonal' ? 0.52 : 0.22);
-    const dy = (0.12 + prng() * 0.55) * (prng() > 0.2 ? 1 : -0.6);
-    const x2Ratio = clampRange(x1Ratio + dx, 0.02, 0.98);
-    const y2Ratio = clampRange(y1Ratio + dy, 0.02, 0.98);
-    const midX = (x1Ratio + x2Ratio) * 0.5;
-    const midY = (y1Ratio + y2Ratio) * 0.5;
-    scratches.push({
-      kind,
-      x1Ratio,
-      y1Ratio,
-      x2Ratio,
-      y2Ratio,
-      cxRatio: clampRange(midX + (prng() - 0.5) * 0.18, 0.01, 0.99),
-      cyRatio: clampRange(midY + (prng() - 0.5) * 0.14, 0.01, 0.99),
-      dashLength: 4 + prng() * 14,
-      dashGap: 3 + prng() * 10,
-      lineWidth: 0.6 + prng() * 1.3,
-      isBright: prng() > 0.38,
-      threshold: Math.pow(prng(), 1.15) * 0.84,
-    });
-  }
-
-  // 3. 有機的シミ・カビ・薬品ムラ（4〜14個、湿気シアン時はやや多め）
-  const baseStainMin = profile.styleId === 'cyan-moss' ? 7 : 4;
-  const stainCount = baseStainMin + Math.floor(prng() * (15 - baseStainMin));
-  const stains: StainSpec[] = [];
-  for (let i = 0; i < stainCount; i += 1) {
-    const paletteItem = STAIN_PALETTE[Math.floor(prng() * STAIN_PALETTE.length) % STAIN_PALETTE.length];
-    stains.push({
-      xRatio: 0.05 + prng() * 0.9,
-      yRatio: 0.05 + prng() * 0.9,
-      radiusRatio: 0.06 + prng() * 0.19,
-      squash: 0.5 + prng() * 0.7,
-      angle: prng() * Math.PI,
-      rgb: paletteItem.rgb,
-      maxAlpha: 0.18 + prng() * 0.32,
-      composite: paletteItem.composite,
-      threshold: 0.1 + prng() * 0.72,
-    });
-  }
-
-  // 4. エッジ焼け（0〜3辺）
-  const edgeBurnCount = Math.floor(prng() * 4);
-  const edgeBurns: EdgeBurnSpec[] = [];
-  for (let i = 0; i < edgeBurnCount; i += 1) {
-    const isLightBurn = prng() > 0.45;
-    edgeBurns.push({
-      edge: Math.floor(prng() * 4) % 4,
-      depthRatio: 0.09 + prng() * 0.22,
-      rgb: isLightBurn ? [246, 178, 92] : [26, 16, 12],
-      maxAlpha: isLightBurn ? 0.35 + prng() * 0.35 : 0.42 + prng() * 0.35,
-      composite: isLightBurn ? 'screen' : 'multiply',
-      threshold: 0.18 + prng() * 0.55,
-    });
-  }
-
-  // 5. 微細ダスト（12〜36個）
-  const dustCount = 12 + Math.floor(prng() * 25);
-  const dusts: DustSpec[] = [];
-  for (let i = 0; i < dustCount; i += 1) {
-    dusts.push({
-      xRatio: prng(),
-      yRatio: prng(),
-      radius: 0.6 + prng() * 2.1,
-      angle: prng() * Math.PI,
-      stretch: 0.45 + prng() * 0.95,
-      isBright: prng() > 0.45,
-      threshold: Math.pow(prng(), 1.1) * 0.88,
-    });
-  }
-
-  return { lightLeaks, scratches, stains, edgeBurns, dusts };
-}
-
-/**
- * 縦長・横長・正方形のいずれでも対角線基準で周辺減光（片ボケ偏り付き）を描画する。
+ * 対角線基準で周辺減光（片ボケ偏り付き）を描画する。
  */
 function drawVignette(
   context: CanvasRenderingContext2D,
@@ -735,11 +926,11 @@ function drawVignette(
   const centerX = width * (0.5 + profile.vignetteOffsetX * (0.35 + decay * 0.65));
   const centerY = height * (0.5 + profile.vignetteOffsetY * (0.35 + decay * 0.65));
   const diagonal = Math.hypot(width, height);
-  const innerRadius = diagonal * (0.24 - decay * 0.06);
-  const outerRadius = diagonal * (0.62 - decay * 0.08);
+  const innerRadius = diagonal * (0.25 - decay * 0.05);
+  const outerRadius = diagonal * (0.64 - decay * 0.07);
 
-  const midAlpha = (0.08 + decay * 0.12).toFixed(3);
-  const edgeAlpha = (0.38 + decay * 0.34).toFixed(3);
+  const midAlpha = (0.08 + decay * 0.1).toFixed(3);
+  const edgeAlpha = (0.38 + decay * 0.28).toFixed(3);
 
   const gradient = context.createRadialGradient(
     centerX,
@@ -760,96 +951,55 @@ function drawVignette(
 }
 
 /**
- * 有機的なシミ・カビ・薬品ムラを描画する。
+ * シードとアーキタイプに応じた光漏れ・ダストのオーバーレイを決定的に生成する。
  */
-function drawStains(
-  context: CanvasRenderingContext2D,
-  width: number,
-  height: number,
-  decay: number,
-  stains: ReadonlyArray<StainSpec>,
-): void {
-  const diagonal = Math.hypot(width, height);
+function buildOverlaySpecs(
+  seed: number,
+  profile: FilmDecayProfile,
+): {
+  lightLeaks: LightLeakSpec[];
+  dusts: DustSpec[];
+} {
+  const prng = createPrng((seed ^ 0xa5a55a5a) >>> 0);
 
-  for (const stain of stains) {
-    if (decay <= stain.threshold) {
-      continue;
-    }
-    const progress = Math.min(1, (decay - stain.threshold) / (1 - stain.threshold));
-    const alpha = progress * stain.maxAlpha * (0.7 + decay * 0.5);
-    const radius = diagonal * stain.radiusRatio * (0.65 + progress * 0.55);
-    const [r, g, b] = stain.rgb;
+  const minLeaks = profile.archetype === 'film-slip' ? 2 : 0;
+  const maxLeaks = profile.archetype === 'memory-ghost' ? 2 : 4;
+  const leakCount = minLeaks + Math.floor(prng() * (maxLeaks - minLeaks + 1));
 
-    context.save();
-    context.globalCompositeOperation = stain.composite;
-    context.translate(width * stain.xRatio, height * stain.yRatio);
-    context.rotate(stain.angle);
-    context.scale(1, stain.squash);
-
-    const gradient = context.createRadialGradient(0, 0, radius * 0.1, 0, 0, radius);
-    gradient.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${Math.min(0.85, alpha).toFixed(3)})`);
-    gradient.addColorStop(0.6, `rgba(${r}, ${g}, ${b}, ${(alpha * 0.45).toFixed(3)})`);
-    gradient.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
-
-    context.fillStyle = gradient;
-    context.beginPath();
-    context.arc(0, 0, radius, 0, Math.PI * 2);
-    context.fill();
-    context.restore();
+  const lightLeaks: LightLeakSpec[] = [];
+  for (let i = 0; i < leakCount; i += 1) {
+    const paletteIndex = Math.floor(prng() * LIGHT_LEAK_PALETTE.length) % LIGHT_LEAK_PALETTE.length;
+    lightLeaks.push({
+      edge: Math.floor(prng() * 4) % 4,
+      alongRatio: 0.08 + prng() * 0.84,
+      radiusRatio: 0.22 + prng() * 0.34,
+      squash: 0.45 + prng() * 0.6,
+      angle: (prng() - 0.5) * 1.3,
+      rgb: LIGHT_LEAK_PALETTE[paletteIndex],
+      threshold: Math.pow(prng(), 0.9) * 0.55,
+      maxAlpha: profile.archetype === 'burn-erosion' ? 0.26 + prng() * 0.25 : 0.36 + prng() * 0.38,
+    });
   }
+
+  const dustCount = profile.archetype === 'burn-erosion' ? 28 : 16;
+  const dusts: DustSpec[] = [];
+  for (let i = 0; i < dustCount; i += 1) {
+    dusts.push({
+      xRatio: prng(),
+      yRatio: prng(),
+      radius: 0.6 + prng() * 1.9,
+      angle: prng() * Math.PI,
+      stretch: 0.45 + prng() * 0.9,
+      isBright: profile.archetype === 'burn-erosion' ? prng() > 0.25 : prng() > 0.45,
+      threshold: Math.pow(prng(), 1.1) * 0.85,
+    });
+  }
+
+  return { lightLeaks, dusts };
 }
 
 /**
- * フィルム端からの焦げ・感光帯（エッジ焼け）を描画する。
- */
-function drawEdgeBurns(
-  context: CanvasRenderingContext2D,
-  width: number,
-  height: number,
-  decay: number,
-  edgeBurns: ReadonlyArray<EdgeBurnSpec>,
-): void {
-  for (const burn of edgeBurns) {
-    if (decay <= burn.threshold) {
-      continue;
-    }
-    const progress = Math.min(1, (decay - burn.threshold) / (1 - burn.threshold));
-    const alpha = Math.min(0.9, progress * burn.maxAlpha * (0.75 + decay * 0.4));
-    const [r, g, b] = burn.rgb;
-
-    let x0 = 0;
-    let y0 = 0;
-    let x1 = 0;
-    let y1 = 0;
-    const depthScale = 0.65 + progress * 0.65;
-
-    if (burn.edge === 0) {
-      x1 = width * burn.depthRatio * depthScale;
-    } else if (burn.edge === 1) {
-      x0 = width;
-      x1 = width - width * burn.depthRatio * depthScale;
-    } else if (burn.edge === 2) {
-      y1 = height * burn.depthRatio * depthScale;
-    } else {
-      y0 = height;
-      y1 = height - height * burn.depthRatio * depthScale;
-    }
-
-    context.save();
-    context.globalCompositeOperation = burn.composite;
-    const gradient = context.createLinearGradient(x0, y0, x1, y1);
-    gradient.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(3)})`);
-    gradient.addColorStop(0.55, `rgba(${r}, ${g}, ${b}, ${(alpha * 0.35).toFixed(3)})`);
-    gradient.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
-    context.fillStyle = gradient;
-    context.fillRect(0, 0, width, height);
-    context.restore();
-  }
-}
-
-/**
- * フィルム端からの多様な光漏れ（ライトリーク）をスクリーン合成で描画する。
- * `decay > 0.7` になると光漏れが画面中央側へ大きく侵食する。
+ * フィルム端からの光漏れ（ライトリーク）をスクリーン合成で描画する。
  */
 function drawLightLeaks(
   context: CanvasRenderingContext2D,
@@ -859,7 +1009,6 @@ function drawLightLeaks(
   lightLeaks: ReadonlyArray<LightLeakSpec>,
 ): void {
   const diagonal = Math.hypot(width, height);
-  const overflowBoost = decay > 0.7 ? 1 + ((decay - 0.7) / 0.3) * 0.75 : 1;
 
   context.save();
   context.globalCompositeOperation = 'screen';
@@ -869,7 +1018,7 @@ function drawLightLeaks(
       continue;
     }
     const progress = Math.min(1, (decay - leak.threshold) / (1 - leak.threshold));
-    const alpha = Math.min(0.95, progress * leak.maxAlpha * (0.8 + (overflowBoost - 1) * 0.5));
+    const alpha = Math.min(0.88, progress * leak.maxAlpha);
 
     let originX: number;
     let originY: number;
@@ -887,7 +1036,7 @@ function drawLightLeaks(
       originY = height;
     }
 
-    const baseRadius = diagonal * leak.radiusRatio * (0.65 + 0.35 * progress) * overflowBoost;
+    const baseRadius = diagonal * leak.radiusRatio * (0.65 + 0.35 * progress);
     const [r, g, b] = leak.rgb;
 
     context.save();
@@ -897,7 +1046,7 @@ function drawLightLeaks(
 
     const gradient = context.createRadialGradient(0, 0, 0, 0, 0, baseRadius);
     gradient.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(3)})`);
-    gradient.addColorStop(0.45, `rgba(${r}, ${Math.max(0, g - 25)}, ${b}, ${(alpha * 0.55).toFixed(3)})`);
+    gradient.addColorStop(0.45, `rgba(${r}, ${Math.max(0, g - 25)}, ${b}, ${(alpha * 0.52).toFixed(3)})`);
     gradient.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
 
     context.fillStyle = gradient;
@@ -911,61 +1060,90 @@ function drawLightLeaks(
 }
 
 /**
- * 曲線・斜め・途切れ傷および微細ダストを描画する。
+ * `film-slip` 専用：画面端からズレ込んでくる 35mm フィルムコマ境界バー＋パーフォレーション穴を描画する。
  */
-function drawScratchesAndDust(
+function drawFilmFrameSlipOverlay(
   context: CanvasRenderingContext2D,
   width: number,
   height: number,
   decay: number,
-  scratches: ReadonlyArray<ScratchSpec>,
+  profile: FilmDecayProfile,
+): void {
+  if (decay < 0.22) {
+    return;
+  }
+
+  const progress = Math.min(1, (decay - 0.22) / 0.78);
+  const alpha = Math.min(0.95, 0.35 + progress * 0.6);
+  const diagonal = Math.hypot(width, height);
+  const barThickness = Math.max(12, Math.round(diagonal * (0.025 + progress * 0.085)));
+
+  context.save();
+  context.fillStyle = `rgba(10, 10, 12, ${alpha.toFixed(3)})`;
+
+  const isHorizontal = profile.slipDirection < 2;
+  if (isHorizontal) {
+    const barX = profile.slipDirection === 0 ? 0 : width - barThickness;
+    context.fillRect(barX, 0, barThickness, height);
+
+    // 35mm パーフォレーション穴（フィルム外枠の切り欠き）
+    const holeW = Math.max(4, Math.round(barThickness * 0.42));
+    const holeH = Math.max(6, Math.round(holeW * 1.45));
+    const holeStep = holeH * 2.1;
+    const holeX = barX + (barThickness - holeW) * 0.5;
+    context.fillStyle = `rgba(218, 178, 132, ${(alpha * 0.55).toFixed(3)})`;
+    for (let y = holeH * 0.5; y < height - holeH; y += holeStep) {
+      context.fillRect(holeX, y, holeW, holeH);
+    }
+
+    // コマ番号印字風テキスト
+    if (barThickness >= 20) {
+      context.save();
+      context.fillStyle = `rgba(232, 138, 52, ${(alpha * 0.72).toFixed(3)})`;
+      context.font = `bold ${Math.max(9, Math.round(barThickness * 0.28))}px monospace`;
+      context.translate(barX + barThickness * 0.78, height * 0.5);
+      context.rotate(-Math.PI / 2);
+      context.fillText('36A  FILM0001', 0, 0);
+      context.restore();
+    }
+  } else {
+    const barY = profile.slipDirection === 2 ? 0 : height - barThickness;
+    context.fillRect(0, barY, width, barThickness);
+
+    const holeH = Math.max(4, Math.round(barThickness * 0.42));
+    const holeW = Math.max(6, Math.round(holeH * 1.45));
+    const holeStep = holeW * 2.1;
+    const holeY = barY + (barThickness - holeH) * 0.5;
+    context.fillStyle = `rgba(218, 178, 132, ${(alpha * 0.55).toFixed(3)})`;
+    for (let x = holeW * 0.5; x < width - holeW; x += holeStep) {
+      context.fillRect(x, holeY, holeW, holeH);
+    }
+  }
+
+  context.restore();
+}
+
+/**
+ * 微細ダスト・灰粒を描画する。
+ */
+function drawDusts(
+  context: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  decay: number,
   dusts: ReadonlyArray<DustSpec>,
 ): void {
   context.save();
-
-  for (const scratch of scratches) {
-    if (decay <= scratch.threshold) {
-      continue;
-    }
-    const progress = Math.min(1, (decay - scratch.threshold) / (1 - scratch.threshold));
-    const alpha = (0.14 + 0.42 * progress).toFixed(3);
-
-    const x1 = scratch.x1Ratio * width;
-    const y1 = scratch.y1Ratio * height;
-    const x2 = scratch.x2Ratio * width;
-    const y2 = scratch.y2Ratio * height;
-    const cx = scratch.cxRatio * width;
-    const cy = scratch.cyRatio * height;
-
-    context.save();
-    context.strokeStyle = scratch.isBright
-      ? `rgba(255, 246, 224, ${alpha})`
-      : `rgba(28, 18, 12, ${alpha})`;
-    context.lineWidth = scratch.lineWidth;
-    if (scratch.kind === 'dashed') {
-      context.setLineDash([scratch.dashLength, scratch.dashGap]);
-    }
-    context.beginPath();
-    context.moveTo(x1, y1);
-    if (scratch.kind === 'curved') {
-      context.quadraticCurveTo(cx, cy, x2, y2);
-    } else {
-      context.lineTo(x2, y2);
-    }
-    context.stroke();
-    context.restore();
-  }
-
   for (const dust of dusts) {
     if (decay <= dust.threshold) {
       continue;
     }
     const progress = Math.min(1, (decay - dust.threshold) / (1 - dust.threshold));
-    const alpha = (0.15 + 0.4 * progress).toFixed(3);
+    const alpha = (0.14 + 0.38 * progress).toFixed(3);
 
     context.fillStyle = dust.isBright
-      ? `rgba(255, 244, 220, ${alpha})`
-      : `rgba(24, 16, 10, ${alpha})`;
+      ? `rgba(255, 240, 210, ${alpha})`
+      : `rgba(20, 14, 10, ${alpha})`;
 
     context.save();
     context.translate(dust.xRatio * width, dust.yRatio * height);
@@ -976,51 +1154,11 @@ function drawScratchesAndDust(
     context.fill();
     context.restore();
   }
-
   context.restore();
 }
 
 /**
- * 終末域（decay > 0.78）で終末モードに応じた感光・焼損・崩壊ベールを追い打ち描画する。
- */
-function drawTerminalVeil(
-  context: CanvasRenderingContext2D,
-  width: number,
-  height: number,
-  decay: number,
-  profile: FilmDecayProfile,
-): void {
-  if (decay <= 0.78) {
-    return;
-  }
-
-  const progress = Math.min(1, (decay - 0.78) / 0.22);
-  const eased = Math.pow(progress, 1.25);
-  const [r, g, b] = profile.terminalRgb;
-
-  const centerX = width * (0.5 + profile.vignetteOffsetX * 0.5);
-  const centerY = height * (0.5 + profile.vignetteOffsetY * 0.5);
-  const diagonal = Math.hypot(width, height);
-
-  context.save();
-  const gradient = context.createRadialGradient(
-    centerX,
-    centerY,
-    diagonal * 0.05,
-    centerX,
-    centerY,
-    diagonal * 0.65,
-  );
-  gradient.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${(eased * 0.62).toFixed(3)})`);
-  gradient.addColorStop(1, `rgba(${r}, ${g}, ${b}, ${(eased * 0.88).toFixed(3)})`);
-  context.fillStyle = gradient;
-  context.fillRect(0, 0, width, height);
-  context.restore();
-}
-
-/**
- * 終盤以降の像の滲み・溶解を再現するため、一時縮小→元サイズ補間拡大したピクセル配列を生成する。
- * `decay <= profile.blurStartDecay` の場合は元配列をそのまま返す。
+ * 終盤の滲み・溶解を再現するため、一時縮小→元サイズ補間拡大したピクセル配列を返す。
  */
 function createBlurredSourcePixelsIfNeeded(
   decoded: DecodedFilmImage,
@@ -1036,7 +1174,7 @@ function createBlurredSourcePixelsIfNeeded(
     0,
     1,
   );
-  const scale = Math.max(0.03, 1 - Math.pow(blurProgress, 1.35) * 0.965);
+  const scale = Math.max(0.05, 1 - Math.pow(blurProgress, 1.35) * 0.94);
   const smallWidth = Math.max(2, Math.round(decoded.width * scale));
   const smallHeight = Math.max(2, Math.round(decoded.height * scale));
 
@@ -1073,8 +1211,8 @@ function createBlurredSourcePixelsIfNeeded(
 }
 
 /**
- * キャッシュされた未加工 `ImageData` を基準に滲み・ピクセルエフェクト・周辺減光・シミ・光漏れ・傷を合成し、
- * 指定された Canvas へ描画する。
+ * キャッシュされた未加工 `ImageData` を基準に、アーキタイプ別の崩壊エフェクト・周辺減光・
+ * 光漏れ・コマ境界バー・灰ダストを合成して Canvas へ描画する。
  *
  * @param canvas 描画先 HTMLCanvasElement
  * @param decoded デコード済みの未加工画像データ
@@ -1119,28 +1257,21 @@ export function renderFilmToCanvas(
   outputImageData.data.set(processedPixels);
   context.putImageData(outputImageData, 0, 0);
 
-  // 常時適用: 対角線基準の周辺減光（個体別のわずかな片ボケ偏り付き）
+  // 常時適用: 対角線基準の周辺減光
   drawVignette(context, decoded.width, decoded.height, decay, profile);
 
-  // 経年劣化時のみ: シード固有の有機的シミ・エッジ焼け・光漏れ・不定形傷・ダスト・終末ベールを重ねる
   if (decay > 0) {
-    const { lightLeaks, scratches, stains, edgeBurns, dusts } = buildOverlaySpecs(
-      options.seed,
-      profile,
-    );
-    drawStains(context, decoded.width, decoded.height, decay, stains);
-    drawEdgeBurns(context, decoded.width, decoded.height, decay, edgeBurns);
+    const { lightLeaks, dusts } = buildOverlaySpecs(options.seed, profile);
     drawLightLeaks(context, decoded.width, decoded.height, decay, lightLeaks);
-    drawScratchesAndDust(context, decoded.width, decoded.height, decay, scratches, dusts);
-    drawTerminalVeil(context, decoded.width, decoded.height, decay, profile);
+    if (profile.archetype === 'film-slip') {
+      drawFilmFrameSlipOverlay(context, decoded.width, decoded.height, decay, profile);
+    }
+    drawDusts(context, decoded.width, decoded.height, decay, dusts);
   }
 }
 
 /**
  * 現在の Canvas 描画内容を PNG Blob として書き出す。
- *
- * @param canvas 現像対象の HTMLCanvasElement
- * @returns PNG 形式の Blob
  */
 export function exportCanvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
   if (!canvas) {

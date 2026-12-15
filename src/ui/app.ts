@@ -12,6 +12,7 @@ import {
 } from '../core/filmFormat';
 import { convertImageFileToFilm } from '../core/imageConverter';
 import {
+  createDownscaledFilmImage,
   decodeFilmImageToImageData,
   describeFilmDecayProfile,
   exportCanvasToPngBlob,
@@ -140,6 +141,7 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
 
   let currentSession: FilmSessionState | null = null;
   let isProcessing = false;
+  let activeLastViewCancel: (() => void) | null = null;
 
   // ルート初期化
   rootElement.replaceChildren();
@@ -282,7 +284,15 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
   const loadingOverlay = createElement('div', 'loading-overlay', '現像処理中...');
   loadingOverlay.hidden = true;
 
-  canvasFrame.append(canvas, emptyState, loadingOverlay);
+  const lastViewBadge = createElement(
+    'div',
+    'last-view-badge',
+    'LAST VIEW — 最後の記憶が消えていきます…'
+  );
+  lastViewBadge.setAttribute('role', 'status');
+  lastViewBadge.hidden = true;
+
+  canvasFrame.append(canvas, emptyState, loadingOverlay, lastViewBadge);
   dropzone.append(dropzoneToolbar, canvasFrame);
   stageBody.append(dropzone);
   stagePanel.append(topSprocket, stageBody, bottomSprocket);
@@ -437,6 +447,143 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
     statusBox.dataset.tone = tone;
   };
 
+  const cancelActiveLastView = (): void => {
+    if (activeLastViewCancel) {
+      activeLastViewCancel();
+      activeLastViewCancel = null;
+    }
+    lastViewBadge.hidden = true;
+  };
+
+  /**
+   * 現在のセッションのメタデータ表示と操作ボタンの有効状態を同期する。
+   */
+  const syncMetadataDisplay = (
+    session: FilmSessionState,
+    overrideDecay?: number
+  ): void => {
+    const { header: filmHeader } = session.parsed;
+    const decayMetrics = calculateDecay(filmHeader.viewCount, filmHeader.createdAt);
+    const displayDecay =
+      overrideDecay !== undefined ? Math.min(1, Math.max(0, overrideDecay)) : decayMetrics.decay;
+    const displayPercent = Math.round(displayDecay * 100);
+    const remainingViews = estimateRemainingViews(decayMetrics.decay);
+
+    if (metaFileNameEl) metaFileNameEl.textContent = session.fileName;
+    if (metaCreatedAtEl) {
+      metaCreatedAtEl.textContent = formatLocalTimestamp(filmHeader.createdAt);
+    }
+    if (metaViewCountEl) {
+      metaViewCountEl.textContent = `${filmHeader.viewCount} 回`;
+    }
+    if (metaRemainingViewsEl) {
+      if (remainingViews === 0) {
+        metaRemainingViewsEl.textContent = '0 回（閲覧限界・寿命到達）';
+        metaRemainingViewsEl.dataset.urgency = 'expired';
+      } else if (remainingViews <= 3) {
+        metaRemainingViewsEl.textContent = `あと ${remainingViews} 回（まもなく限界）`;
+        metaRemainingViewsEl.dataset.urgency = 'warning';
+      } else {
+        metaRemainingViewsEl.textContent = `あと ${remainingViews} 回`;
+        delete metaRemainingViewsEl.dataset.urgency;
+      }
+    }
+    if (metaDecayProfileEl) {
+      metaDecayProfileEl.textContent = describeFilmDecayProfile(filmHeader.seed);
+    }
+    if (metaSeedEl) {
+      metaSeedEl.textContent = formatSeedHex(filmHeader.seed);
+    }
+    if (metaMimeEl) {
+      metaMimeEl.textContent = filmHeader.mimeType;
+    }
+
+    decayPercentText.textContent = `${displayPercent}%`;
+    decayDetailText.textContent = `経過 ${decayMetrics.elapsedDays.toFixed(1)}日`;
+    decayFill.style.width = `${Math.min(100, Math.max(0, displayPercent))}%`;
+    decayFill.dataset.state =
+      displayDecay >= 1 ? 'expired' : displayDecay >= 0.75 ? 'critical' : 'normal';
+
+    simulateViewBtn.disabled = isProcessing;
+    rerollSeedBtn.disabled = isProcessing;
+    exportPngBtn.disabled = isProcessing;
+    saveFilmBtn.disabled = isProcessing;
+  };
+
+  /**
+   * 最後の1回（寿命到達瞬間）に、目の前でリアルタイムに像が消滅していくラストビュー演出を再生する。
+   */
+  const playLastViewAnimation = (
+    session: FilmSessionState,
+    prevDecay: number,
+    onComplete: () => void
+  ): void => {
+    cancelActiveLastView();
+
+    const startDecay = Math.min(0.76, Math.max(0.52, prevDecay));
+    const holdDurationMs = 650;
+    const fadeDurationMs = 3600;
+    const previewImage = createDownscaledFilmImage(session.decoded, 560);
+    const seed = session.parsed.header.seed;
+
+    let cancelled = false;
+    let rafId = 0;
+    let lastDrawTime = -Infinity;
+    const startTime = performance.now();
+
+    canvas.hidden = false;
+    emptyState.hidden = true;
+    lastViewBadge.hidden = false;
+
+    const cleanup = (): void => {
+      cancelled = true;
+      if (rafId !== 0) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      lastViewBadge.hidden = true;
+    };
+    activeLastViewCancel = cleanup;
+
+    // 開始フレームを即座に描画
+    renderFilmToCanvas(canvas, previewImage, { decay: startDecay, seed });
+    syncMetadataDisplay(session, startDecay);
+
+    const tick = (now: number): void => {
+      if (cancelled) {
+        return;
+      }
+
+      const elapsed = now - startTime;
+      if (elapsed >= holdDurationMs + fadeDurationMs) {
+        activeLastViewCancel = null;
+        lastViewBadge.hidden = true;
+        renderFilmToCanvas(canvas, session.decoded, { decay: 1.0, seed });
+        syncMetadataDisplay(session, 1.0);
+        onComplete();
+        return;
+      }
+
+      // 描画負荷を抑えるため約 20fps（50ms 間隔）にスロットリング
+      if (now - lastDrawTime >= 50) {
+        lastDrawTime = now;
+        let currentDecay = startDecay;
+        if (elapsed > holdDurationMs) {
+          const t = Math.min(1, (elapsed - holdDurationMs) / fadeDurationMs);
+          // 滑らかに加速しながら崩壊させるイージング
+          const eased = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+          currentDecay = startDecay + (1 - startDecay) * eased;
+        }
+        renderFilmToCanvas(canvas, previewImage, { decay: currentDecay, seed });
+        syncMetadataDisplay(session, currentDecay);
+      }
+
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+  };
+
   const setBusy = (busy: boolean): void => {
     isProcessing = busy;
     loadingOverlay.hidden = !busy;
@@ -480,7 +627,6 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
 
     const { header: filmHeader } = currentSession.parsed;
     const decayMetrics = calculateDecay(filmHeader.viewCount, filmHeader.createdAt);
-    const remainingViews = estimateRemainingViews(decayMetrics.decay);
 
     renderFilmToCanvas(canvas, currentSession.decoded, {
       decay: decayMetrics.decay,
@@ -489,46 +635,7 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
 
     canvas.hidden = false;
     emptyState.hidden = true;
-
-    if (metaFileNameEl) metaFileNameEl.textContent = currentSession.fileName;
-    if (metaCreatedAtEl) {
-      metaCreatedAtEl.textContent = formatLocalTimestamp(filmHeader.createdAt);
-    }
-    if (metaViewCountEl) {
-      metaViewCountEl.textContent = `${filmHeader.viewCount} 回`;
-    }
-    if (metaRemainingViewsEl) {
-      if (remainingViews === 0) {
-        metaRemainingViewsEl.textContent = '0 回（閲覧限界・寿命到達）';
-        metaRemainingViewsEl.dataset.urgency = 'expired';
-      } else if (remainingViews <= 3) {
-        metaRemainingViewsEl.textContent = `あと ${remainingViews} 回（まもなく限界）`;
-        metaRemainingViewsEl.dataset.urgency = 'warning';
-      } else {
-        metaRemainingViewsEl.textContent = `あと ${remainingViews} 回`;
-        delete metaRemainingViewsEl.dataset.urgency;
-      }
-    }
-    if (metaDecayProfileEl) {
-      metaDecayProfileEl.textContent = describeFilmDecayProfile(filmHeader.seed);
-    }
-    if (metaSeedEl) {
-      metaSeedEl.textContent = formatSeedHex(filmHeader.seed);
-    }
-    if (metaMimeEl) {
-      metaMimeEl.textContent = filmHeader.mimeType;
-    }
-
-    decayPercentText.textContent = `${decayMetrics.decayPercent}%`;
-    decayDetailText.textContent = `経過 ${decayMetrics.elapsedDays.toFixed(1)}日`;
-    decayFill.style.width = `${Math.min(100, Math.max(0, decayMetrics.decayPercent))}%`;
-    decayFill.dataset.state =
-      decayMetrics.decay >= 1 ? 'expired' : decayMetrics.decay >= 0.75 ? 'critical' : 'normal';
-
-    simulateViewBtn.disabled = isProcessing;
-    rerollSeedBtn.disabled = isProcessing;
-    exportPngBtn.disabled = isProcessing;
-    saveFilmBtn.disabled = isProcessing;
+    syncMetadataDisplay(currentSession);
   };
 
   /**
@@ -549,6 +656,7 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
       const decoded = await decodeFilmImageToImageData(parsed);
 
       // 3. デコード成功を確認してから閲覧回数を +1
+      const prevDecay = calculateDecay(parsed.header.viewCount, parsed.header.createdAt).decay;
       const incremented = incrementFilmViewCount(bytes, 1);
       const nextParsed: ParsedFilm = {
         header: incremented.header,
@@ -560,36 +668,40 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
         nextParsed.header.createdAt
       );
       const isExpired = decayMetrics.decay >= 1;
+      const isLastViewMoment = prevDecay < 1 && isExpired;
 
       let statusText: string;
       let statusTone: StatusTone;
+      let autoOverwritten = false;
 
       if (handle !== null) {
         const overwriteResult = await overwriteFilmFile(handle, incremented.bytes);
         if (overwriteResult.overwritten) {
+          autoOverwritten = true;
           statusText = isExpired
-            ? '閲覧回数を自動更新しました。フィルムの寿命（劣化 100%）に達し、画像は完全に劣化しました。'
+            ? '閲覧回数を自動更新しました。フィルムの寿命（劣化 100%）に達し、最後の記憶が消滅しました。'
             : '閲覧回数を自動更新しました';
           statusTone = isExpired ? 'warning' : 'success';
         } else {
           const reasonText = overwriteResult.reason ?? '書き込みできませんでした';
           statusText = isExpired
-            ? `フィルムの寿命（劣化 100%）に達し、画像は完全に劣化しました。元ファイルへの自動更新はスキップされました（${reasonText}）。`
+            ? `フィルムの寿命（劣化 100%）に達し、最後の記憶が消滅しました。元ファイルへの自動更新はスキップされました（${reasonText}）。`
             : `元ファイルへの自動更新をスキップしました（${reasonText}）。「.film ファイルを保存」から手動で保存できます。`;
           statusTone = 'warning';
         }
       } else if (hasFilePickerApi) {
         statusText = isExpired
-          ? 'フィルムの寿命（劣化 100%）に達し、画像は完全に劣化しました。（D&D／ファイル選択のため元ファイルは未変更）'
+          ? 'フィルムの寿命（劣化 100%）に達し、最後の記憶が消滅しました。（D&D／ファイル選択のため元ファイルは未変更）'
           : 'D&D／ファイル選択で開いたため元ファイルは上書きされません。更新版を残す場合は「.film ファイルを保存」を押してください。';
         statusTone = isExpired ? 'warning' : 'info';
       } else {
         statusText = isExpired
-          ? 'フィルムの寿命（劣化 100%）に達し、画像は完全に劣化しました。「.film ファイルを保存」からダウンロードできます。'
+          ? 'フィルムの寿命（劣化 100%）に達し、最後の記憶が消滅しました。「.film ファイルを保存」からダウンロードできます。'
           : 'このブラウザは自動上書き非対応のため閲覧回数のみプレビュー更新しました。「.film ファイルを保存」からダウンロードできます。';
         statusTone = isExpired ? 'warning' : 'info';
       }
 
+      cancelActiveLastView();
       currentSession = {
         fileName,
         baseName: sanitizeBaseName(fileName),
@@ -599,8 +711,18 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
         handle,
       };
 
-      setSaveStatus(statusText, statusTone);
-      renderCurrentSession();
+      if (isLastViewMoment) {
+        const startMessage = autoOverwritten
+          ? '閲覧回数を自動更新し、残り回数が 0 になりました。最後の記憶が目の前で消えていきます…'
+          : '残り閲覧回数が 0 になりました。最後の記憶が目の前で消えていきます…';
+        setSaveStatus(startMessage, 'warning');
+        playLastViewAnimation(currentSession, prevDecay, () => {
+          setSaveStatus(statusText, statusTone);
+        });
+      } else {
+        setSaveStatus(statusText, statusTone);
+        renderCurrentSession();
+      }
     } catch (error: unknown) {
       // 破損ファイル時はエラーバナーを表示し、直前の正常な currentSession は破壊しない
       showError(extractErrorMessage(error));
@@ -633,6 +755,7 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
       const baseName = sanitizeBaseName(file.name);
       const filmFileName = `${baseName}.film`;
 
+      cancelActiveLastView();
       currentSession = {
         fileName: filmFileName,
         baseName,
@@ -761,6 +884,12 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
     clearError();
 
     try {
+      const prevDecay = calculateDecay(
+        currentSession.parsed.header.viewCount,
+        currentSession.parsed.header.createdAt
+      ).decay;
+
+      cancelActiveLastView();
       const incremented = incrementFilmViewCount(currentSession.bytes, 1);
       currentSession = {
         ...currentSession,
@@ -775,18 +904,32 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
         incremented.header.viewCount,
         incremented.header.createdAt
       );
-      if (nextDecay.decay >= 1) {
+      const isLastViewMoment = prevDecay < 1 && nextDecay.decay >= 1;
+
+      if (isLastViewMoment) {
+        setSaveStatus(
+          '残り閲覧回数が 0 になりました。最後の記憶が目の前で消えていきます…',
+          'warning'
+        );
+        playLastViewAnimation(currentSession, prevDecay, () => {
+          setSaveStatus(
+            'フィルムの寿命（劣化 100%）に達し、最後の記憶が消滅しました。',
+            'warning'
+          );
+        });
+      } else if (nextDecay.decay >= 1) {
         setSaveStatus(
           'フィルムの寿命に達しました（劣化 100%）。画像は完全に劣化し判別できなくなりました。',
           'warning'
         );
+        renderCurrentSession();
       } else {
         setSaveStatus(
           '劣化テスト（+1回閲覧）を適用しました。元ファイルは変更されていません。保存するには「.film ファイルを保存」を使用してください。',
           'info'
         );
+        renderCurrentSession();
       }
-      renderCurrentSession();
     } catch (error: unknown) {
       showError(extractErrorMessage(error));
     }
@@ -798,6 +941,7 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
     clearError();
 
     try {
+      cancelActiveLastView();
       const updated = updateFilmSeed(currentSession.bytes);
       currentSession = {
         ...currentSession,

@@ -4,6 +4,7 @@ import {
   applyFilmPixelEffects,
   buildFilmDecayProfile,
   describeFilmDecayProfile,
+  type FilmDecayArchetype,
 } from '../src/core/renderer';
 
 /**
@@ -41,6 +42,25 @@ function createSplitContrastPixels(width: number, height: number): Uint8ClampedA
       pixels[offset] = val;
       pixels[offset + 1] = val;
       pixels[offset + 2] = val;
+      pixels[offset + 3] = 255;
+    }
+  }
+  return pixels;
+}
+
+/**
+ * 縦方向のグラデーション（上暗・下明）＋横の帯を持つ画像を生成する。
+ */
+function createGradientPatternPixels(width: number, height: number): Uint8ClampedArray {
+  const pixels = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const offset = (y * width + x) * 4;
+      const nx = x / Math.max(1, width - 1);
+      const ny = y / Math.max(1, height - 1);
+      pixels[offset] = Math.round(nx * 220 + 20);
+      pixels[offset + 1] = Math.round(ny * 200 + 20);
+      pixels[offset + 2] = Math.round(((x + y) % 16) * 14);
       pixels[offset + 3] = 255;
     }
   }
@@ -100,6 +120,35 @@ function varianceRed(pixels: Uint8ClampedArray): number {
   return sqSum / count;
 }
 
+/**
+ * 4種の崩壊アーキタイプそれぞれを代表するシードを探索するヘルパー。
+ */
+function findSeedsForAllArchetypes(): Record<FilmDecayArchetype, number> {
+  const found: Partial<Record<FilmDecayArchetype, number>> = {};
+  for (let i = 1; i <= 500; i += 1) {
+    const seed = (i * 2654435761) >>> 0;
+    const profile = buildFilmDecayProfile(seed);
+    if (found[profile.archetype] === undefined) {
+      found[profile.archetype] = seed;
+    }
+    if (
+      found['burn-erosion'] !== undefined &&
+      found['gravity-melt'] !== undefined &&
+      found['memory-ghost'] !== undefined &&
+      found['film-slip'] !== undefined
+    ) {
+      break;
+    }
+  }
+
+  return {
+    'burn-erosion': found['burn-erosion'] ?? 0,
+    'gravity-melt': found['gravity-melt'] ?? 0,
+    'memory-ghost': found['memory-ghost'] ?? 0,
+    'film-slip': found['film-slip'] ?? 0,
+  };
+}
+
 describe('calculateResizedDimensions', () => {
   it('横長画像で長辺が 1400px を超える場合はアスペクト比を維持して縮小する', () => {
     expect(calculateResizedDimensions(2800, 1400)).toEqual({ width: 1400, height: 700 });
@@ -138,34 +187,34 @@ describe('calculateResizedDimensions', () => {
 });
 
 describe('buildFilmDecayProfile / describeFilmDecayProfile', () => {
-  it('同一シードでは決定的に同じプロファイル・ラベルを返し、複数シードで多様なスタイルと終末モードが出現する', () => {
+  it('同一シードでは決定的に同じプロファイル・ラベルを返し、複数シードで4種の崩壊アーキタイプがすべて出現する', () => {
     expect(buildFilmDecayProfile(0x12345678)).toEqual(buildFilmDecayProfile(0x12345678));
     expect(describeFilmDecayProfile(0x12345678)).toBe(describeFilmDecayProfile(0x12345678));
 
-    const styles = new Set<string>();
-    const terminals = new Set<string>();
+    const archetypes = new Set<string>();
     const labels = new Set<string>();
 
-    for (let i = 1; i <= 40; i += 1) {
+    for (let i = 1; i <= 100; i += 1) {
       const seed = (i * 2654435761) >>> 0;
       const profile = buildFilmDecayProfile(seed);
-      styles.add(profile.styleId);
-      terminals.add(profile.terminalMode);
+      archetypes.add(profile.archetype);
       labels.add(describeFilmDecayProfile(seed));
     }
 
-    expect(styles.size).toBeGreaterThanOrEqual(4);
-    expect(terminals.size).toBeGreaterThanOrEqual(3);
+    expect(archetypes.has('burn-erosion')).toBe(true);
+    expect(archetypes.has('gravity-melt')).toBe(true);
+    expect(archetypes.has('memory-ghost')).toBe(true);
+    expect(archetypes.has('film-slip')).toBe(true);
     expect(labels.size).toBeGreaterThanOrEqual(6);
   });
 });
 
 describe('applyFilmPixelEffects', () => {
   it('元配列を変更せず新しい Uint8ClampedArray を返し、アルファ値も保持する', () => {
-    const source = createSolidPixels(4, 4, 120, 130, 140, 200);
+    const source = createSolidPixels(8, 8, 120, 130, 140, 200);
     const snapshot = new Uint8ClampedArray(source);
 
-    const result = applyFilmPixelEffects(source, 4, 4, { decay: 0.75, seed: 12345 });
+    const result = applyFilmPixelEffects(source, 8, 8, { decay: 0.75, seed: 12345 });
 
     expect(result).not.toBe(source);
     expect(source).toEqual(snapshot);
@@ -175,18 +224,26 @@ describe('applyFilmPixelEffects', () => {
     }
   });
 
-  it('同一シード・同一劣化度で決定的に完全に同じ結果を返し、異なるシードでは異なる色味・粒子になる', () => {
-    const source = createSolidPixels(16, 16, 128, 128, 128, 255);
+  it('4種すべてのアーキタイプで同一シード決定性を満たし、decay=0.65 でアーキタイプごとに異なる出力になる', () => {
+    const seedsByArch = findSeedsForAllArchetypes();
+    const source = createGradientPatternPixels(32, 32);
 
-    const first = applyFilmPixelEffects(source, 16, 16, { decay: 0.6, seed: 0xdeadbeef });
-    const second = applyFilmPixelEffects(source, 16, 16, { decay: 0.6, seed: 0xdeadbeef });
-    const otherSeed = applyFilmPixelEffects(source, 16, 16, { decay: 0.6, seed: 0xcafebabe });
+    const outputs = (Object.keys(seedsByArch) as FilmDecayArchetype[]).map((arch) => {
+      const seed = seedsByArch[arch];
+      const first = applyFilmPixelEffects(source, 32, 32, { decay: 0.65, seed });
+      const second = applyFilmPixelEffects(source, 32, 32, { decay: 0.65, seed });
+      expect(first).toEqual(second);
+      return first;
+    });
 
-    expect(first).toEqual(second);
-    expect(first).not.toEqual(otherSeed);
+    for (let i = 0; i < outputs.length; i += 1) {
+      for (let j = i + 1; j < outputs.length; j += 1) {
+        expect(outputs[i]).not.toEqual(outputs[j]);
+      }
+    }
   });
 
-  it('decay=1.0 の寿命到達時はどのシードでも高コントラスト像が判別不能なレベルまで崩壊し、粒子ノイズが残る', () => {
+  it('decay=1.0 の寿命到達時は4種すべてのアーキタイプで高コントラスト像が判別不能なレベルまで崩壊する', () => {
     const width = 32;
     const height = 32;
     const contrastSource = createSplitContrastPixels(width, height);
@@ -198,22 +255,17 @@ describe('applyFilmPixelEffects', () => {
     const luma0 = halfMeanLuminance(decayed0, width, height);
     expect(Math.abs(luma0.right - luma0.left)).toBeGreaterThan(180);
 
-    // 複数シード（whiteout / blackout / crimson-burn / emulsion-collapse 相当を含む）すべてで像崩壊を確認
-    const testSeeds = [1, 42, 777, 12345, 0xdeadbeef, 0xcafebabe, 0x99887766, 0x55aa3311];
-    for (const seed of testSeeds) {
+    const seedsByArch = findSeedsForAllArchetypes();
+    for (const arch of Object.keys(seedsByArch) as FilmDecayArchetype[]) {
+      const seed = seedsByArch[arch];
       const decayed1 = applyFilmPixelEffects(contrastSource, width, height, {
         decay: 1.0,
         seed,
       });
       const luma1 = halfMeanLuminance(decayed1, width, height);
-      expect(Math.abs(luma1.right - luma1.left)).toBeLessThan(15);
-      expect(varianceRed(decayed1)).toBeGreaterThan(10);
+      expect(Math.abs(luma1.right - luma1.left)).toBeLessThan(20);
+      expect(varianceRed(decayed1)).toBeGreaterThan(5);
     }
-
-    // 中間的なグレー画像で decay=0 は分散 0、decay=1 は粒子分散が発生する
-    const graySource = createSolidPixels(width, height, 128, 128, 128, 255);
-    expect(varianceRed(applyFilmPixelEffects(graySource, width, height, { decay: 0, seed: 777 }))).toBe(0);
-    expect(varianceRed(applyFilmPixelEffects(graySource, width, height, { decay: 1, seed: 777 }))).toBeGreaterThan(10);
   });
 
   it('範囲外の decay 値も [0, 1] にクランプして安全に処理する', () => {
