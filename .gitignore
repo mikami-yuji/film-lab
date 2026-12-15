@@ -1,0 +1,16 @@
+# 依存関係
+node_modules/
+
+# ビルド成果物・キャッシュ
+dist/
+.vite/
+coverage/
+
+# 環境変数
+.env*
+
+# ログ・OS生成ファイル
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
