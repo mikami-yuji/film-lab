@@ -461,3 +461,28 @@ export function downloadBlob(blob: Blob, fileName: string): void {
     }, 1000);
   }
 }
+
+/**
+ * Canvas の描画内容を PNG 形式の Blob に変換する。
+ * @param canvas 変換対象の Canvas 要素
+ * @returns PNG 画像データの Blob
+ */
+export function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
+  return new Promise<Blob>((resolve, reject) => {
+    try {
+      canvas.toBlob((blob) => {
+        if (blob) {
+          resolve(blob);
+          return;
+        }
+        reject(new Error('PNG 画像の生成に失敗しました。'));
+      }, 'image/png');
+    } catch (error: unknown) {
+      reject(
+        error instanceof Error
+          ? error
+          : new Error('PNG 画像の生成に失敗しました。')
+      );
+    }
+  });
+}

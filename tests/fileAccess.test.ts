@@ -3,6 +3,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  canvasToPngBlob,
   registerFilmLaunchConsumer,
   sanitizeBaseName,
   type FilmLaunchParams,
@@ -141,5 +142,40 @@ describe('registerFilmLaunchConsumer', () => {
 
     expect(onFileOpened).not.toHaveBeenCalled();
     expect(onError).toHaveBeenCalledWith(readError);
+  });
+});
+
+describe('canvasToPngBlob', () => {
+  it('canvas.toBlob が生成した PNG Blob で解決し、image/png を指定する', async () => {
+    const expectedBlob = new Blob(['png-bytes'], { type: 'image/png' });
+    const toBlob = vi.fn((callback: BlobCallback, _type?: string) => {
+      callback(expectedBlob);
+    });
+    const fakeCanvas = { toBlob } as unknown as HTMLCanvasElement;
+
+    const result = await canvasToPngBlob(fakeCanvas);
+    expect(result).toBe(expectedBlob);
+    expect(toBlob).toHaveBeenCalledTimes(1);
+    expect(toBlob.mock.calls[0]?.[1]).toBe('image/png');
+  });
+
+  it('canvas.toBlob が null を返した場合は reject する', async () => {
+    const toBlob = vi.fn((callback: BlobCallback) => {
+      callback(null);
+    });
+    const fakeCanvas = { toBlob } as unknown as HTMLCanvasElement;
+
+    await expect(canvasToPngBlob(fakeCanvas)).rejects.toThrow(
+      'PNG 画像の生成に失敗しました。'
+    );
+  });
+
+  it('canvas.toBlob が同期的に例外を投げた場合は reject する', async () => {
+    const toBlob = vi.fn(() => {
+      throw new Error('canvas tainted');
+    });
+    const fakeCanvas = { toBlob } as unknown as HTMLCanvasElement;
+
+    await expect(canvasToPngBlob(fakeCanvas)).rejects.toThrow('canvas tainted');
   });
 });

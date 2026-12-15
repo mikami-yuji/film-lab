@@ -19,6 +19,7 @@ import {
   type DecodedFilmImage,
 } from '../core/renderer';
 import {
+  canvasToPngBlob,
   createSerializedFileWriter,
   downloadBlob,
   extractDroppedFilmInput,
@@ -138,7 +139,7 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
 
   const shell = createElement('div', 'app-shell');
 
-  // --- 上部ミニマルバー（ロゴ＋「開く」「保存」のみ） ---
+  // --- 上部ミニマルバー（ロゴ＋「開く」「PNG保存」「.film保存」のみ） ---
   const topBar = createElement('header', 'top-bar');
   const brandMark = createElement('span', 'brand-mark', '.film');
   const barActions = createElement('div', 'bar-actions');
@@ -147,7 +148,12 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
   openFileBtn.type = 'button';
   openFileBtn.id = 'open-file-btn';
 
-  const saveFilmBtn = createElement('button', 'btn btn-primary', '保存');
+  const savePngBtn = createElement('button', 'btn', 'PNG保存');
+  savePngBtn.type = 'button';
+  savePngBtn.id = 'save-png-btn';
+  savePngBtn.disabled = true;
+
+  const saveFilmBtn = createElement('button', 'btn btn-primary', '.film保存');
   saveFilmBtn.type = 'button';
   saveFilmBtn.id = 'save-film-btn';
   saveFilmBtn.disabled = true;
@@ -158,7 +164,7 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
   mediaFileInput.id = 'media-file-input';
   mediaFileInput.className = 'sr-only';
 
-  barActions.append(openFileBtn, saveFilmBtn, mediaFileInput);
+  barActions.append(openFileBtn, savePngBtn, saveFilmBtn, mediaFileInput);
   topBar.append(brandMark, barActions);
 
   // --- エラーバナー（異常ファイル読み込み時のみ表示） ---
@@ -401,6 +407,7 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
     openFileBtn.disabled = busy;
     emptyFrame.disabled = busy;
     mediaFileInput.disabled = busy;
+    savePngBtn.disabled = busy || currentSession === null;
     saveFilmBtn.disabled = busy || currentSession === null;
   };
 
@@ -411,6 +418,7 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
     if (!currentSession) {
       canvas.hidden = true;
       emptyFrame.hidden = false;
+      savePngBtn.disabled = true;
       saveFilmBtn.disabled = true;
       syncCanvasLockState();
       return;
@@ -428,6 +436,7 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
 
     canvas.hidden = false;
     emptyFrame.hidden = true;
+    savePngBtn.disabled = isProcessing;
     saveFilmBtn.disabled = isProcessing;
     syncCanvasLockState();
   };
@@ -866,6 +875,39 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
     } catch (error: unknown) {
       showError(extractErrorMessage(error));
     }
+  });
+
+  // PNG保存ボタン：現在の経年劣化状態でフル解像度レンダリングした PNG をダウンロード
+  savePngBtn.addEventListener('click', () => {
+    if (!currentSession || isProcessing) return;
+    clearError();
+    setBusy(true);
+
+    const session = currentSession;
+    void (async () => {
+      try {
+        const { header } = session.parsed;
+        const decayMetrics = calculateDecay(header.viewCount, header.createdAt);
+
+        // アニメーション途中の余韻やドラッグプレビューを含めず、定着済みのフル解像度状態を書き出す
+        const exportCanvas = document.createElement('canvas');
+        exportCanvas.width = session.decoded.width;
+        exportCanvas.height = session.decoded.height;
+        renderFilmToCanvas(exportCanvas, session.decoded, {
+          decay: decayMetrics.decay,
+          seed: header.seed,
+          viewCount: header.viewCount,
+          touchMarks: session.touchMarks,
+        });
+
+        const pngBlob = await canvasToPngBlob(exportCanvas);
+        downloadBlob(pngBlob, `${session.baseName}.png`);
+      } catch (error: unknown) {
+        showError(extractErrorMessage(error));
+      } finally {
+        setBusy(false);
+      }
+    })();
   });
 
   // OS のファイル関連付け（ダブルクリック起動）からの読み込みにも対応
