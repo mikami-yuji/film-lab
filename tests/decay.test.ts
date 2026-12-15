@@ -39,17 +39,27 @@ describe('decay', () => {
     expect(metrics.decayPercent).toBe(0);
   });
 
-  it('閲覧回数と経過日数から劣化度とパーセントを正しく計算する', () => {
+  it('1回目（viewCount <= 1）は経過日数にかかわらず劣化なし、2回目から劣化し10回目で100%に到達する', () => {
     const created = 1_700_000_000_000;
     const tenDaysLater = created + 86_400_000 * 10;
 
-    // 5 * 0.10 + 10 * 0.015 = 0.50 + 0.15 = 0.65 -> 65%
+    // 0回・1回は 10 日経過していても完全無劣化（0%）
+    expect(calculateDecay(0, created, tenDaysLater).decay).toBe(0);
+    expect(calculateDecay(1, created, tenDaysLater).decay).toBe(0);
+    expect(calculateDecay(1, created, tenDaysLater).decayPercent).toBe(0);
+
+    // 2回目（経過 0 日）で 1/9 の劣化が始まる
+    const secondView = calculateDecay(2, created, created);
+    expect(secondView.decay).toBeCloseTo(1 / 9, 10);
+    expect(secondView.decayPercent).toBe(11);
+
+    // 5回目（effective=4） + 10日 -> 4/9 + 10 * 0.015
     const metrics = calculateDecay(5, created, tenDaysLater);
     expect(metrics.elapsedDays).toBe(10);
-    expect(metrics.decay).toBeCloseTo(0.65, 10);
-    expect(metrics.decayPercent).toBe(65);
+    expect(metrics.decay).toBeCloseTo(4 / 9 + 0.15, 10);
+    expect(metrics.decayPercent).toBe(Math.round((4 / 9 + 0.15) * 100));
 
-    // 10回閲覧でちょうど 1.0（100%）に到達する
+    // 10回目（経過 0 日）でちょうど 1.0（100%）に到達する
     const atLimit = calculateDecay(10, created, created);
     expect(atLimit.decay).toBe(1.0);
     expect(atLimit.decayPercent).toBe(100);
@@ -129,16 +139,16 @@ describe('prng', () => {
 
 describe('estimateRemainingViews', () => {
   it('劣化度に応じた残り閲覧回数の目安を正しく算出する', () => {
-    expect(estimateRemainingViews(0)).toBe(10);
-    expect(estimateRemainingViews(0.9)).toBe(1);
+    expect(estimateRemainingViews(0)).toBe(9);
+    expect(estimateRemainingViews(8 / 9)).toBe(1);
     expect(estimateRemainingViews(0.95)).toBe(1);
     expect(estimateRemainingViews(1)).toBe(0);
   });
 
   it('範囲外や非有限値（NaN 等）でも安全にクランプして算出する', () => {
-    expect(estimateRemainingViews(-0.5)).toBe(10);
+    expect(estimateRemainingViews(-0.5)).toBe(9);
     expect(estimateRemainingViews(1.5)).toBe(0);
-    expect(estimateRemainingViews(Number.NaN)).toBe(10);
-    expect(estimateRemainingViews(Number.POSITIVE_INFINITY)).toBe(10);
+    expect(estimateRemainingViews(Number.NaN)).toBe(9);
+    expect(estimateRemainingViews(Number.POSITIVE_INFINITY)).toBe(9);
   });
 });

@@ -454,10 +454,9 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
       const targetSession = currentSession;
       const { header } = targetSession.parsed;
       const recordedCount = getRecordedViewCount(header.createdAt, header.seed);
-      const nextCount = Math.min(
-        MAX_UINT32,
-        Math.max(header.viewCount, recordedCount) + 1
-      );
+      // 通常画像変換直後（0回＝すでに1回目を表示中）のクリックでは 2回目から劣化を開始させる
+      const baseCount = Math.max(header.viewCount, recordedCount, 1);
+      const nextCount = Math.min(MAX_UINT32, baseCount + 1);
       const updated = setFilmViewCount(targetSession.bytes, nextCount);
       recordFilmViewCount(
         updated.header.createdAt,

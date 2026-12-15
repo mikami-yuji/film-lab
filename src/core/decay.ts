@@ -7,8 +7,14 @@ import type { DecayMetrics } from '../types/film';
 /** 1日あたりのミリ秒数（24 * 60 * 60 * 1000） */
 const MS_PER_DAY = 86_400_000;
 
-/** 閲覧1回あたりの劣化係数（10回閲覧で限界 1.0 に到達） */
-export const VIEW_COUNT_DECAY_WEIGHT = 0.10;
+/** 無劣化で閲覧できる初回回数（1回目は完全無劣化） */
+export const FREE_VIEW_COUNT = 1;
+
+/** 完全劣化（decay = 1.0）に達する閲覧回数上限 */
+export const MAX_VIEW_COUNT = 10;
+
+/** 2回目以降の閲覧1回あたりの劣化係数（10回目でちょうど 1.0 に到達） */
+export const VIEW_COUNT_DECAY_WEIGHT = 1 / (MAX_VIEW_COUNT - FREE_VIEW_COUNT);
 
 /** 経過1日あたりの劣化係数 */
 const ELAPSED_DAY_DECAY_WEIGHT = 0.015;
@@ -49,9 +55,20 @@ export function calculateDecay(
 ): DecayMetrics {
   const safeViewCount = Number.isFinite(viewCount) ? Math.max(0, viewCount) : 0;
   const elapsedDays = calculateElapsedDays(createdAtMs, nowMs);
+
+  // 1回目までの閲覧は経過日数にかかわらず完全に劣化なし
+  if (safeViewCount <= FREE_VIEW_COUNT) {
+    return {
+      elapsedDays,
+      decay: 0,
+      decayPercent: 0,
+    };
+  }
+
+  const effectiveViews = safeViewCount - FREE_VIEW_COUNT;
   const decay = Math.min(
     1.0,
-    safeViewCount * VIEW_COUNT_DECAY_WEIGHT + elapsedDays * ELAPSED_DAY_DECAY_WEIGHT,
+    effectiveViews * VIEW_COUNT_DECAY_WEIGHT + elapsedDays * ELAPSED_DAY_DECAY_WEIGHT,
   );
   const decayPercent = Math.round(decay * 100);
 
