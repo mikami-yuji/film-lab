@@ -124,17 +124,23 @@ describe('viewLedger', () => {
     ]);
     expect(batch).toHaveLength(3);
 
-    // 120件を超えると古いものから押し出されて最新120件のみ保持される
+    // 120件の上限に達すると古い跡が保持され、それ以上の追加は凍結される
     const manyMarks = Array.from({ length: 130 }, (_, idx) => ({
       x: idx / 130,
       y: 0.5,
       atView: 10 + idx,
     }));
-    recordFilmTouchMarks(createdAt, seed, manyMarks);
-    const stored = getRecordedTouchMarks(createdAt, seed);
-    expect(stored).toHaveLength(120);
-    expect(stored[0].atView).toBe(20);
-    expect(stored[119].atView).toBe(139);
+    const frozen = recordFilmTouchMarks(createdAt, seed, manyMarks);
+    expect(frozen).toHaveLength(120);
+    // 最初の要素 (atView: 4) と一括追加分の先頭〜枠内要素が維持されていること
+    expect(frozen[0]).toEqual({ x: 0, y: 1, atView: 4 });
+    expect(frozen[3].atView).toBe(10);
+    expect(frozen[119].atView).toBe(126);
+
+    // 上限到達後の追加呼び出しは拒否（凍結）され既存配列が変わらないこと
+    const afterFreeze = recordFilmTouchMark(createdAt, seed, 0.99, 0.99, 999);
+    expect(afterFreeze).toEqual(frozen);
+    expect(getRecordedTouchMarks(createdAt, seed)).toEqual(frozen);
   });
 
   it('localStorage の touches に不正な要素が混ざっていても安全にサニタイズして読み込む', () => {

@@ -30,6 +30,7 @@ import {
 import {
   getRecordedTouchMarks,
   getRecordedViewCount,
+  MAX_TOUCH_MARKS_PER_FILM,
   recordFilmTouchMarks,
   recordFilmViewCount,
   type TouchMark,
@@ -207,6 +208,24 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
   };
 
   /**
+   * 閲覧寿命または保存上限に達しており、これ以上触れられない状態か判定する。
+   */
+  const isSessionTouchLocked = (session: FilmSessionState): boolean => {
+    const decay = calculateDecay(
+      session.parsed.header.viewCount,
+      session.parsed.header.createdAt
+    ).decay;
+    return decay >= 1 || session.touchMarks.length >= MAX_TOUCH_MARKS_PER_FILM;
+  };
+
+  const syncCanvasLockState = (): void => {
+    canvas.classList.toggle(
+      'is-locked',
+      currentSession !== null && isSessionTouchLocked(currentSession)
+    );
+  };
+
+  /**
    * ポインター位置から Canvas 上の正規化座標（0.0〜1.0）を取得する。
    */
   const getNormalizedCanvasPoint = (event: PointerEvent): { x: number; y: number } => {
@@ -283,6 +302,7 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
     });
 
     const startTime = performance.now();
+    syncCanvasLockState();
     const basePxX = focusX * width;
     const basePxY = focusY * height;
     const baseScale = Math.max(1, Math.min(width, height) / 600);
@@ -366,6 +386,7 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
         ctx.globalAlpha = 1;
         ctx.drawImage(afterCanvas, 0, 0, width, height);
         ctx.restore();
+        syncCanvasLockState();
         return;
       }
 
@@ -391,6 +412,7 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
       canvas.hidden = true;
       emptyFrame.hidden = false;
       saveFilmBtn.disabled = true;
+      syncCanvasLockState();
       return;
     }
 
@@ -407,6 +429,7 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
     canvas.hidden = false;
     emptyFrame.hidden = true;
     saveFilmBtn.disabled = isProcessing;
+    syncCanvasLockState();
   };
 
   /**
@@ -655,9 +678,10 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
     });
   });
 
-  // 写真への「触れる（クリック）」「そっとなぞる（ドラッグ）」操作（全体劣化は進めない）
+  // 写真への「触れる（クリック）」「そっとなぞる（ドラッグ）」操作（保存限界・寿命時はロック）
   canvas.addEventListener('pointerdown', (event: PointerEvent) => {
     if (!currentSession || isProcessing) return;
+    if (isSessionTouchLocked(currentSession)) return;
     if (event.pointerType === 'mouse' && event.button !== 0) return;
 
     clearError();
@@ -694,6 +718,11 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
     const { header } = currentSession.parsed;
     const distFromLast = Math.hypot(point.x - dragSession.lastX, point.y - dragSession.lastY);
 
+    const strokeCap = Math.min(40, MAX_TOUCH_MARKS_PER_FILM - currentSession.touchMarks.length);
+    if (strokeCap <= 0) {
+      return;
+    }
+
     if (!dragSession.isDragging) {
       const distFromStart = Math.hypot(point.x - dragSession.startX, point.y - dragSession.startY);
       if (distFromStart < 0.045) {
@@ -709,7 +738,7 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
       return;
     }
 
-    if (dragSession.strokeMarks.length < 40) {
+    if (dragSession.strokeMarks.length < strokeCap) {
       dragSession.strokeMarks.push({
         x: point.x,
         y: point.y,
@@ -760,6 +789,8 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
       const targetSession = currentSession;
       const { header } = targetSession.parsed;
 
+      const prevLength = targetSession.touchMarks.length;
+
       if (activeDrag.isDragging && activeDrag.strokeMarks.length > 0) {
         const nextTouchMarks = recordFilmTouchMarks(
           header.createdAt,
@@ -767,9 +798,19 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
           activeDrag.strokeMarks
         );
         targetSession.touchMarks = nextTouchMarks;
-        const startIndex = Math.max(0, nextTouchMarks.length - activeDrag.strokeMarks.length);
-        const lastMark = activeDrag.strokeMarks[activeDrag.strokeMarks.length - 1];
-        animateTouchSettle(targetSession, startIndex, lastMark.x, lastMark.y, 750);
+        if (nextTouchMarks.length > prevLength) {
+          const addedCount = nextTouchMarks.length - prevLength;
+          const lastAdded = nextTouchMarks[nextTouchMarks.length - 1];
+          animateTouchSettle(
+            targetSession,
+            nextTouchMarks.length - addedCount,
+            lastAdded.x,
+            lastAdded.y,
+            750
+          );
+        } else {
+          renderCurrentSession();
+        }
       } else {
         const nextTouchMarks = recordFilmTouchMarks(header.createdAt, header.seed, [
           {
@@ -779,8 +820,17 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
           },
         ]);
         targetSession.touchMarks = nextTouchMarks;
-        const startIndex = Math.max(0, nextTouchMarks.length - 1);
-        animateTouchSettle(targetSession, startIndex, activeDrag.startX, activeDrag.startY, 1350);
+        if (nextTouchMarks.length > prevLength) {
+          animateTouchSettle(
+            targetSession,
+            prevLength,
+            activeDrag.startX,
+            activeDrag.startY,
+            1350
+          );
+        } else {
+          renderCurrentSession();
+        }
       }
     } catch (error: unknown) {
       showError(extractErrorMessage(error));
