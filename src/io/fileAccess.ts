@@ -10,6 +10,11 @@ export interface OpenedFilmFile {
   handle: FileSystemFileHandle | null;
 }
 
+/** 統合ファイルピッカーで読み込まれたメディア情報 */
+export type OpenedMediaFile =
+  | { kind: 'film'; opened: OpenedFilmFile }
+  | { kind: 'image'; file: File };
+
 /** 元ファイルへの上書き結果 */
 export interface OverwriteResult {
   overwritten: boolean;
@@ -151,6 +156,64 @@ export async function openFilmWithPicker(): Promise<OpenedFilmFile | null> {
     };
   } catch (error: unknown) {
     // ユーザーによるキャンセル操作はエラーとして扱わない
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      return null;
+    }
+    const detail = error instanceof Error ? error.message : '不明なエラー';
+    throw new Error(`ファイルの読み込みに失敗しました: ${detail}`, { cause: error });
+  }
+}
+
+/**
+ * File System Access API を使って .film または通常画像（JPEG / PNG / WebP）を選択して読み込む。
+ * ユーザーが選択をキャンセルした場合（AbortError）は null を返す。
+ * @returns 読み込んだメディア情報。キャンセル時は null
+ */
+export async function openMediaWithPicker(): Promise<OpenedMediaFile | null> {
+  if (!supportsFileSystemAccess() || !window.showOpenFilePicker) {
+    throw new Error('このブラウザは File System Access API に対応していません。');
+  }
+
+  try {
+    const handles = await window.showOpenFilePicker({
+      multiple: false,
+      excludeAcceptAllOption: false,
+      types: [
+        {
+          description: '.film / 画像ファイル',
+          accept: {
+            'application/octet-stream': ['.film'],
+            'image/jpeg': ['.jpg', '.jpeg'],
+            'image/png': ['.png'],
+            'image/webp': ['.webp'],
+          },
+        },
+      ],
+    });
+
+    const handle = handles[0];
+    if (!handle) {
+      return null;
+    }
+
+    const file = await handle.getFile();
+    if (file.name.toLowerCase().endsWith('.film')) {
+      const buffer = await file.arrayBuffer();
+      return {
+        kind: 'film',
+        opened: {
+          name: file.name,
+          bytes: new Uint8Array(buffer),
+          handle,
+        },
+      };
+    }
+
+    return {
+      kind: 'image',
+      file,
+    };
+  } catch (error: unknown) {
     if (error instanceof DOMException && error.name === 'AbortError') {
       return null;
     }

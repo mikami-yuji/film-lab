@@ -7,8 +7,8 @@ import type { DecayMetrics } from '../types/film';
 /** 1日あたりのミリ秒数（24 * 60 * 60 * 1000） */
 const MS_PER_DAY = 86_400_000;
 
-/** 閲覧1回あたりの劣化係数 */
-export const VIEW_COUNT_DECAY_WEIGHT = 0.06;
+/** 閲覧1回あたりの劣化係数（10回閲覧で限界 1.0 に到達） */
+export const VIEW_COUNT_DECAY_WEIGHT = 0.10;
 
 /** 経過1日あたりの劣化係数 */
 const ELAPSED_DAY_DECAY_WEIGHT = 0.015;

@@ -334,49 +334,6 @@ export async function decodeFilmImageToImageData(
 }
 
 /**
- * アニメーション描画向けに長辺が maxLongEdge を超える画像を軽量縮小したキャッシュを返す。
- * すでに maxLongEdge 以下の場合は元オブジェクトをそのまま返す。
- */
-export function createDownscaledFilmImage(
-  decoded: DecodedFilmImage,
-  maxLongEdge: number = 560,
-): DecodedFilmImage {
-  const longEdge = Math.max(decoded.width, decoded.height);
-  if (longEdge <= maxLongEdge || typeof document === 'undefined') {
-    return decoded;
-  }
-
-  const scale = maxLongEdge / longEdge;
-  const targetWidth = Math.max(2, Math.round(decoded.width * scale));
-  const targetHeight = Math.max(2, Math.round(decoded.height * scale));
-
-  const srcCanvas = document.createElement('canvas');
-  srcCanvas.width = decoded.width;
-  srcCanvas.height = decoded.height;
-  const srcCtx = srcCanvas.getContext('2d');
-
-  const dstCanvas = document.createElement('canvas');
-  dstCanvas.width = targetWidth;
-  dstCanvas.height = targetHeight;
-  const dstCtx = dstCanvas.getContext('2d');
-
-  if (!srcCtx || !dstCtx) {
-    return decoded;
-  }
-
-  srcCtx.putImageData(decoded.imageData, 0, 0);
-  dstCtx.imageSmoothingEnabled = true;
-  dstCtx.imageSmoothingQuality = 'high';
-  dstCtx.drawImage(srcCanvas, 0, 0, targetWidth, targetHeight);
-
-  return {
-    imageData: dstCtx.getImageData(0, 0, targetWidth, targetHeight),
-    width: targetWidth,
-    height: targetHeight,
-  };
-}
-
-/**
  * 常時適用するトイカメラ基礎トーンを適用した作業バッファを作る。
  */
 function buildBaseToyCameraBuffer(

@@ -43,11 +43,16 @@ describe('decay', () => {
     const created = 1_700_000_000_000;
     const tenDaysLater = created + 86_400_000 * 10;
 
-    // 5 * 0.06 + 10 * 0.015 = 0.30 + 0.15 = 0.45 -> 45%
+    // 5 * 0.10 + 10 * 0.015 = 0.50 + 0.15 = 0.65 -> 65%
     const metrics = calculateDecay(5, created, tenDaysLater);
     expect(metrics.elapsedDays).toBe(10);
-    expect(metrics.decay).toBeCloseTo(0.45, 10);
-    expect(metrics.decayPercent).toBe(45);
+    expect(metrics.decay).toBeCloseTo(0.65, 10);
+    expect(metrics.decayPercent).toBe(65);
+
+    // 10回閲覧でちょうど 1.0（100%）に到達する
+    const atLimit = calculateDecay(10, created, created);
+    expect(atLimit.decay).toBe(1.0);
+    expect(atLimit.decayPercent).toBe(100);
   });
 
   it('劣化度は 1.0（100%）を上限とし、負の閲覧回数は 0 として扱う', () => {
@@ -124,16 +129,16 @@ describe('prng', () => {
 
 describe('estimateRemainingViews', () => {
   it('劣化度に応じた残り閲覧回数の目安を正しく算出する', () => {
-    expect(estimateRemainingViews(0)).toBe(17);
-    expect(estimateRemainingViews(0.94)).toBe(1);
-    expect(estimateRemainingViews(0.99)).toBe(1);
+    expect(estimateRemainingViews(0)).toBe(10);
+    expect(estimateRemainingViews(0.9)).toBe(1);
+    expect(estimateRemainingViews(0.95)).toBe(1);
     expect(estimateRemainingViews(1)).toBe(0);
   });
 
   it('範囲外や非有限値（NaN 等）でも安全にクランプして算出する', () => {
-    expect(estimateRemainingViews(-0.5)).toBe(17);
+    expect(estimateRemainingViews(-0.5)).toBe(10);
     expect(estimateRemainingViews(1.5)).toBe(0);
-    expect(estimateRemainingViews(Number.NaN)).toBe(17);
-    expect(estimateRemainingViews(Number.POSITIVE_INFINITY)).toBe(17);
+    expect(estimateRemainingViews(Number.NaN)).toBe(10);
+    expect(estimateRemainingViews(Number.POSITIVE_INFINITY)).toBe(10);
   });
 });
