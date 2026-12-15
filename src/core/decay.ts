@@ -8,7 +8,7 @@ import type { DecayMetrics } from '../types/film';
 const MS_PER_DAY = 86_400_000;
 
 /** 閲覧1回あたりの劣化係数 */
-const VIEW_COUNT_DECAY_WEIGHT = 0.06;
+export const VIEW_COUNT_DECAY_WEIGHT = 0.06;
 
 /** 経過1日あたりの劣化係数 */
 const ELAPSED_DAY_DECAY_WEIGHT = 0.015;
@@ -60,4 +60,21 @@ export function calculateDecay(
     decay,
     decayPercent,
   };
+}
+
+/**
+ * 現在の劣化度から、寿命到達（decay = 1.0）までの残り閲覧回数の目安を算出する。
+ * 非有限値は 0 として扱い、寿命到達済み（decay >= 1.0）の場合は 0 を返す。
+ *
+ * @param decay 現在の劣化度（0.0〜1.0）
+ * @returns 寿命到達までの残り閲覧回数の目安（0 以上の整数）
+ */
+export function estimateRemainingViews(decay: number): number {
+  const safeDecay = Number.isFinite(decay) ? Math.min(1, Math.max(0, decay)) : 0;
+  if (safeDecay >= 1) {
+    return 0;
+  }
+
+  // IEEE-754 浮動小数点誤差（例: (1 - 0.94) / 0.06 = 1.0000000000000009）で 1 回多く算出されるのを防ぐ
+  return Math.max(1, Math.ceil((1 - safeDecay) / VIEW_COUNT_DECAY_WEIGHT - 1e-9));
 }

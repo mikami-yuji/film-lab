@@ -448,6 +448,16 @@ body {
   word-break: break-all;
 }
 
+#meta-remaining-views[data-urgency='warning'] {
+  color: var(--status-warning-text);
+  font-weight: 700;
+}
+
+#meta-remaining-views[data-urgency='expired'] {
+  color: var(--status-error-text);
+  font-weight: 700;
+}
+
 /* 劣化ゲージ */
 .decay-meter-wrap {
   display: flex;
@@ -482,6 +492,15 @@ body {
   border-radius: 999px;
   background: linear-gradient(90deg, #5eb884 0%, #e5b869 48%, #e87a24 80%, #d94a38 100%);
   transition: width 0.24s ease;
+}
+
+.decay-fill[data-state='critical'] {
+  background: linear-gradient(90deg, #e5b869 0%, #e87a24 55%, #d94a38 100%);
+}
+
+.decay-fill[data-state='expired'] {
+  background: linear-gradient(90deg, #b83228 0%, #e64539 100%);
+  box-shadow: 0 0 10px rgba(230, 69, 57, 0.45);
 }
 
 /* ボタンスタイル */

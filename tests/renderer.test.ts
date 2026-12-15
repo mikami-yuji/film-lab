@@ -1,17 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { calculateResizedDimensions, MAX_LONG_EDGE } from '../src/core/imageConverter';
-import { applyFilmPixelEffects } from '../src/core/renderer';
+import {
+  applyFilmPixelEffects,
+  buildFilmDecayProfile,
+  describeFilmDecayProfile,
+} from '../src/core/renderer';
 
 /**
  * 単色 RGBA テスト用ピクセル配列を生成するヘルパー。
- *
- * @param width 画像幅
- * @param height 画像高さ
- * @param r 赤成分 (0-255)
- * @param g 緑成分 (0-255)
- * @param b 青成分 (0-255)
- * @param a アルファ成分 (0-255)
- * @returns 生成された Uint8ClampedArray
  */
 function createSolidPixels(
   width: number,
@@ -33,38 +29,69 @@ function createSolidPixels(
 }
 
 /**
- * ピクセル配列の平均 R/G/B 値を算出するヘルパー。
- *
- * @param pixels RGBA ピクセル配列
- * @returns 各チャンネルの平均値
+ * 左半分が純黒 (0,0,0)、右半分が純白 (255,255,255) の高コントラスト画像を生成する。
  */
-function averageRgb(pixels: Uint8ClampedArray): { r: number; g: number; b: number } {
-  const count = Math.floor(pixels.length / 4);
-  let sumR = 0;
-  let sumG = 0;
-  let sumB = 0;
-  for (let i = 0; i < count; i += 1) {
-    const offset = i * 4;
-    sumR += pixels[offset];
-    sumG += pixels[offset + 1];
-    sumB += pixels[offset + 2];
+function createSplitContrastPixels(width: number, height: number): Uint8ClampedArray {
+  const pixels = new Uint8ClampedArray(width * height * 4);
+  const halfX = Math.floor(width / 2);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const offset = (y * width + x) * 4;
+      const val = x < halfX ? 0 : 255;
+      pixels[offset] = val;
+      pixels[offset + 1] = val;
+      pixels[offset + 2] = val;
+      pixels[offset + 3] = 255;
+    }
   }
+  return pixels;
+}
+
+/**
+ * ピクセル配列の平均輝度（BT.601）を左右半分それぞれについて算出する。
+ */
+function halfMeanLuminance(
+  pixels: Uint8ClampedArray,
+  width: number,
+  height: number,
+): { left: number; right: number } {
+  const halfX = Math.floor(width / 2);
+  let leftSum = 0;
+  let leftCount = 0;
+  let rightSum = 0;
+  let rightCount = 0;
+
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const offset = (y * width + x) * 4;
+      const luma =
+        0.299 * pixels[offset] + 0.587 * pixels[offset + 1] + 0.114 * pixels[offset + 2];
+      if (x < halfX) {
+        leftSum += luma;
+        leftCount += 1;
+      } else {
+        rightSum += luma;
+        rightCount += 1;
+      }
+    }
+  }
+
   return {
-    r: sumR / count,
-    g: sumG / count,
-    b: sumB / count,
+    left: leftSum / leftCount,
+    right: rightSum / rightCount,
   };
 }
 
 /**
  * R チャンネルの分散（粒子ノイズのばらつき度合い）を算出するヘルパー。
- *
- * @param pixels RGBA ピクセル配列
- * @returns R チャンネルの分散値
  */
 function varianceRed(pixels: Uint8ClampedArray): number {
   const count = Math.floor(pixels.length / 4);
-  const { r: mean } = averageRgb(pixels);
+  let sum = 0;
+  for (let i = 0; i < count; i += 1) {
+    sum += pixels[i * 4];
+  }
+  const mean = sum / count;
   let sqSum = 0;
   for (let i = 0; i < count; i += 1) {
     const diff = pixels[i * 4] - mean;
@@ -110,6 +137,29 @@ describe('calculateResizedDimensions', () => {
   });
 });
 
+describe('buildFilmDecayProfile / describeFilmDecayProfile', () => {
+  it('同一シードでは決定的に同じプロファイル・ラベルを返し、複数シードで多様なスタイルと終末モードが出現する', () => {
+    expect(buildFilmDecayProfile(0x12345678)).toEqual(buildFilmDecayProfile(0x12345678));
+    expect(describeFilmDecayProfile(0x12345678)).toBe(describeFilmDecayProfile(0x12345678));
+
+    const styles = new Set<string>();
+    const terminals = new Set<string>();
+    const labels = new Set<string>();
+
+    for (let i = 1; i <= 40; i += 1) {
+      const seed = (i * 2654435761) >>> 0;
+      const profile = buildFilmDecayProfile(seed);
+      styles.add(profile.styleId);
+      terminals.add(profile.terminalMode);
+      labels.add(describeFilmDecayProfile(seed));
+    }
+
+    expect(styles.size).toBeGreaterThanOrEqual(4);
+    expect(terminals.size).toBeGreaterThanOrEqual(3);
+    expect(labels.size).toBeGreaterThanOrEqual(6);
+  });
+});
+
 describe('applyFilmPixelEffects', () => {
   it('元配列を変更せず新しい Uint8ClampedArray を返し、アルファ値も保持する', () => {
     const source = createSolidPixels(4, 4, 120, 130, 140, 200);
@@ -125,7 +175,7 @@ describe('applyFilmPixelEffects', () => {
     }
   });
 
-  it('同一シード・同一劣化度で決定的に完全に同じ結果を返す', () => {
+  it('同一シード・同一劣化度で決定的に完全に同じ結果を返し、異なるシードでは異なる色味・粒子になる', () => {
     const source = createSolidPixels(16, 16, 128, 128, 128, 255);
 
     const first = applyFilmPixelEffects(source, 16, 16, { decay: 0.6, seed: 0xdeadbeef });
@@ -136,44 +186,34 @@ describe('applyFilmPixelEffects', () => {
     expect(first).not.toEqual(otherSeed);
   });
 
-  it('decay=0 と decay=1 で黒浮き・白沈み・黄ばみ・粒子ノイズが期待どおり進行する', () => {
-    // 黒浮き検証（純黒画像）
-    const blackSource = createSolidPixels(20, 20, 0, 0, 0, 255);
-    const blackDecay0 = applyFilmPixelEffects(blackSource, 20, 20, { decay: 0, seed: 42 });
-    const blackDecay1 = applyFilmPixelEffects(blackSource, 20, 20, { decay: 1, seed: 42 });
-    const blackAvg0 = averageRgb(blackDecay0);
-    const blackAvg1 = averageRgb(blackDecay1);
+  it('decay=1.0 の寿命到達時はどのシードでも高コントラスト像が判別不能なレベルまで崩壊し、粒子ノイズが残る', () => {
+    const width = 32;
+    const height = 32;
+    const contrastSource = createSplitContrastPixels(width, height);
 
-    expect(blackAvg1.r).toBeGreaterThan(blackAvg0.r + 20);
-    expect(blackAvg1.g).toBeGreaterThan(blackAvg0.g + 20);
-    expect(blackAvg1.b).toBeGreaterThan(blackAvg0.b + 5);
+    const decayed0 = applyFilmPixelEffects(contrastSource, width, height, {
+      decay: 0,
+      seed: 101,
+    });
+    const luma0 = halfMeanLuminance(decayed0, width, height);
+    expect(Math.abs(luma0.right - luma0.left)).toBeGreaterThan(180);
 
-    // 白沈み検証（純白画像）
-    const whiteSource = createSolidPixels(20, 20, 255, 255, 255, 255);
-    const whiteDecay0 = applyFilmPixelEffects(whiteSource, 20, 20, { decay: 0, seed: 42 });
-    const whiteDecay1 = applyFilmPixelEffects(whiteSource, 20, 20, { decay: 1, seed: 42 });
-    const whiteAvg0 = averageRgb(whiteDecay0);
-    const whiteAvg1 = averageRgb(whiteDecay1);
+    // 複数シード（whiteout / blackout / crimson-burn / emulsion-collapse 相当を含む）すべてで像崩壊を確認
+    const testSeeds = [1, 42, 777, 12345, 0xdeadbeef, 0xcafebabe, 0x99887766, 0x55aa3311];
+    for (const seed of testSeeds) {
+      const decayed1 = applyFilmPixelEffects(contrastSource, width, height, {
+        decay: 1.0,
+        seed,
+      });
+      const luma1 = halfMeanLuminance(decayed1, width, height);
+      expect(Math.abs(luma1.right - luma1.left)).toBeLessThan(15);
+      expect(varianceRed(decayed1)).toBeGreaterThan(10);
+    }
 
-    expect(whiteAvg1.b).toBeLessThan(whiteAvg0.b - 15);
-    expect(whiteAvg1.g).toBeLessThan(whiteAvg0.g);
-
-    // 黄ばみ＆粒子ノイズ検証（ニュートラルグレー画像）
-    const graySource = createSolidPixels(32, 32, 128, 128, 128, 255);
-    const grayDecay0 = applyFilmPixelEffects(graySource, 32, 32, { decay: 0, seed: 777 });
-    const grayDecay1 = applyFilmPixelEffects(graySource, 32, 32, { decay: 1, seed: 777 });
-
-    const grayAvg0 = averageRgb(grayDecay0);
-    const grayAvg1 = averageRgb(grayDecay1);
-
-    // 経年劣化後は R > G > B の暖色・黄ばみシフトがより強くなる
-    expect(grayAvg1.r - grayAvg1.b).toBeGreaterThan(grayAvg0.r - grayAvg0.b + 15);
-    expect(grayAvg1.r).toBeGreaterThan(grayAvg1.g);
-    expect(grayAvg1.g).toBeGreaterThan(grayAvg1.b);
-
-    // 同一単色入力に対して decay=0 は分散 0、decay=1 は粒子ノイズによる分散が生じる
-    expect(varianceRed(grayDecay0)).toBe(0);
-    expect(varianceRed(grayDecay1)).toBeGreaterThan(40);
+    // 中間的なグレー画像で decay=0 は分散 0、decay=1 は粒子分散が発生する
+    const graySource = createSolidPixels(width, height, 128, 128, 128, 255);
+    expect(varianceRed(applyFilmPixelEffects(graySource, width, height, { decay: 0, seed: 777 }))).toBe(0);
+    expect(varianceRed(applyFilmPixelEffects(graySource, width, height, { decay: 1, seed: 777 }))).toBeGreaterThan(10);
   });
 
   it('範囲外の decay 値も [0, 1] にクランプして安全に処理する', () => {

@@ -346,3 +346,52 @@ export function incrementFilmViewCount(
     },
   };
 }
+
+/**
+ * `.film` バイナリの妥当性を検証した上で、ヘッダーのシード値（20..23）のみを更新した新しいバイナリを返す。
+ * 画像本体（32..末尾）や他のヘッダー項目は再圧縮せずバイト単位でそのまま保持する。
+ *
+ * @param bytes 元の `.film` バイナリ
+ * @param nextSeed 新しいシード値（省略時は現在と異なるランダムシードを自動生成）
+ * @returns シード更新後のバイナリと更新後ヘッダー
+ * @throws {FilmFormatError} バイナリ不正または nextSeed が不正な数値の場合
+ */
+export function updateFilmSeed(
+  bytes: Uint8Array,
+  nextSeed?: number,
+): { bytes: Uint8Array; header: FilmHeader } {
+  const parsed = decodeFilm(bytes);
+
+  let resolvedSeed: number;
+  if (nextSeed !== undefined) {
+    if (typeof nextSeed !== 'number' || !Number.isFinite(nextSeed)) {
+      throw new FilmFormatError(
+        'ENCODE_ERROR',
+        `シード値が不正な数値です: ${String(nextSeed)}`,
+      );
+    }
+    resolvedSeed = nextSeed >>> 0;
+  } else {
+    const candidate = generateRandomSeed() >>> 0;
+    resolvedSeed =
+      candidate === parsed.header.seed ? (candidate ^ 0x9e3779b9) >>> 0 : candidate;
+  }
+
+  const updatedBytes = new Uint8Array(bytes.byteLength);
+  updatedBytes.set(bytes);
+
+  const view = new DataView(
+    updatedBytes.buffer,
+    updatedBytes.byteOffset,
+    updatedBytes.byteLength,
+  );
+  view.setUint32(OFFSET_SEED, resolvedSeed, false);
+
+  return {
+    bytes: updatedBytes,
+    header: {
+      ...parsed.header,
+      seed: resolvedSeed,
+    },
+  };
+}

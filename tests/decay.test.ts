@@ -3,7 +3,7 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import { calculateDecay, calculateElapsedDays } from '../src/core/decay';
+import { calculateDecay, calculateElapsedDays, estimateRemainingViews } from '../src/core/decay';
 import { createPrng, generateRandomSeed, nextUint32 } from '../src/core/prng';
 
 describe('decay', () => {
@@ -119,5 +119,21 @@ describe('prng', () => {
     } finally {
       cryptoSpy.mockRestore();
     }
+  });
+});
+
+describe('estimateRemainingViews', () => {
+  it('劣化度に応じた残り閲覧回数の目安を正しく算出する', () => {
+    expect(estimateRemainingViews(0)).toBe(17);
+    expect(estimateRemainingViews(0.94)).toBe(1);
+    expect(estimateRemainingViews(0.99)).toBe(1);
+    expect(estimateRemainingViews(1)).toBe(0);
+  });
+
+  it('範囲外や非有限値（NaN 等）でも安全にクランプして算出する', () => {
+    expect(estimateRemainingViews(-0.5)).toBe(17);
+    expect(estimateRemainingViews(1.5)).toBe(0);
+    expect(estimateRemainingViews(Number.NaN)).toBe(17);
+    expect(estimateRemainingViews(Number.POSITIVE_INFINITY)).toBe(17);
   });
 });

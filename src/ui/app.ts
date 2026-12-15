@@ -3,15 +3,17 @@
  * すべてのユーザー由来文字列は textContent で描画し、XSS を防止する。
  */
 
-import { calculateDecay } from '../core/decay';
+import { calculateDecay, estimateRemainingViews } from '../core/decay';
 import {
   decodeFilm,
   FilmFormatError,
   incrementFilmViewCount,
+  updateFilmSeed,
 } from '../core/filmFormat';
 import { convertImageFileToFilm } from '../core/imageConverter';
 import {
   decodeFilmImageToImageData,
+  describeFilmDecayProfile,
   exportCanvasToPngBlob,
   renderFilmToCanvas,
   type DecodedFilmImage,
@@ -311,6 +313,8 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
   const fileNameItem = createMetaRow('ファイル名', '—', 'meta-file-name');
   const createdAtItem = createMetaRow('作成日時', '—', 'meta-created-at');
   const viewCountItem = createMetaRow('閲覧回数', '—', 'meta-view-count');
+  const remainingViewsItem = createMetaRow('残り閲覧目安', '—', 'meta-remaining-views');
+  const decayProfileItem = createMetaRow('劣化傾向', '—', 'meta-decay-profile');
   const seedItem = createMetaRow('シード値', '—', 'meta-seed');
   const mimeItem = createMetaRow('内部形式 (MIME)', '—', 'meta-mime-type');
 
@@ -337,7 +341,9 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
     fileNameItem,
     createdAtItem,
     viewCountItem,
+    remainingViewsItem,
     decayItem,
+    decayProfileItem,
     seedItem,
     mimeItem
   );
@@ -354,6 +360,15 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
   simulateViewBtn.id = 'simulate-view-btn';
   simulateViewBtn.disabled = true;
 
+  const rerollSeedBtn = createElement(
+    'button',
+    'btn',
+    '劣化パターン変更（シード再抽選）'
+  );
+  rerollSeedBtn.type = 'button';
+  rerollSeedBtn.id = 'reroll-seed-btn';
+  rerollSeedBtn.disabled = true;
+
   const exportPngBtn = createElement('button', 'btn', 'PNGで現像');
   exportPngBtn.type = 'button';
   exportPngBtn.id = 'export-png-btn';
@@ -367,10 +382,10 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
   const actionNote = createElement(
     'p',
     'action-note',
-    '※「劣化テスト」は元ファイルを上書きせず、プレビューのみ劣化を進めます。'
+    '※「劣化テスト」と「劣化パターン変更」は元ファイルを上書きせず、プレビュー上の状態のみ更新します。'
   );
 
-  actionStack.append(simulateViewBtn, exportPngBtn, saveFilmBtn, actionNote);
+  actionStack.append(simulateViewBtn, rerollSeedBtn, exportPngBtn, saveFilmBtn, actionNote);
   controlPanel.append(
     metaHeading,
     statusBox,
@@ -402,6 +417,8 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
   const metaFileNameEl = fileNameItem.querySelector('dd');
   const metaCreatedAtEl = createdAtItem.querySelector('dd');
   const metaViewCountEl = viewCountItem.querySelector('dd');
+  const metaRemainingViewsEl = remainingViewsItem.querySelector('dd');
+  const metaDecayProfileEl = decayProfileItem.querySelector('dd');
   const metaSeedEl = seedItem.querySelector('dd');
   const metaMimeEl = mimeItem.querySelector('dd');
 
@@ -428,6 +445,7 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
     imageFileInput.disabled = busy;
     const hasSession = currentSession !== null;
     simulateViewBtn.disabled = busy || !hasSession;
+    rerollSeedBtn.disabled = busy || !hasSession;
     exportPngBtn.disabled = busy || !hasSession;
     saveFilmBtn.disabled = busy || !hasSession;
   };
@@ -442,12 +460,19 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
       if (metaFileNameEl) metaFileNameEl.textContent = '—';
       if (metaCreatedAtEl) metaCreatedAtEl.textContent = '—';
       if (metaViewCountEl) metaViewCountEl.textContent = '—';
+      if (metaRemainingViewsEl) {
+        metaRemainingViewsEl.textContent = '—';
+        delete metaRemainingViewsEl.dataset.urgency;
+      }
+      if (metaDecayProfileEl) metaDecayProfileEl.textContent = '—';
       if (metaSeedEl) metaSeedEl.textContent = '—';
       if (metaMimeEl) metaMimeEl.textContent = '—';
       decayPercentText.textContent = '0%';
       decayDetailText.textContent = '経過 0.0日';
       decayFill.style.width = '0%';
+      decayFill.dataset.state = 'normal';
       simulateViewBtn.disabled = true;
+      rerollSeedBtn.disabled = true;
       exportPngBtn.disabled = true;
       saveFilmBtn.disabled = true;
       return;
@@ -455,6 +480,7 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
 
     const { header: filmHeader } = currentSession.parsed;
     const decayMetrics = calculateDecay(filmHeader.viewCount, filmHeader.createdAt);
+    const remainingViews = estimateRemainingViews(decayMetrics.decay);
 
     renderFilmToCanvas(canvas, currentSession.decoded, {
       decay: decayMetrics.decay,
@@ -471,6 +497,21 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
     if (metaViewCountEl) {
       metaViewCountEl.textContent = `${filmHeader.viewCount} 回`;
     }
+    if (metaRemainingViewsEl) {
+      if (remainingViews === 0) {
+        metaRemainingViewsEl.textContent = '0 回（閲覧限界・寿命到達）';
+        metaRemainingViewsEl.dataset.urgency = 'expired';
+      } else if (remainingViews <= 3) {
+        metaRemainingViewsEl.textContent = `あと ${remainingViews} 回（まもなく限界）`;
+        metaRemainingViewsEl.dataset.urgency = 'warning';
+      } else {
+        metaRemainingViewsEl.textContent = `あと ${remainingViews} 回`;
+        delete metaRemainingViewsEl.dataset.urgency;
+      }
+    }
+    if (metaDecayProfileEl) {
+      metaDecayProfileEl.textContent = describeFilmDecayProfile(filmHeader.seed);
+    }
     if (metaSeedEl) {
       metaSeedEl.textContent = formatSeedHex(filmHeader.seed);
     }
@@ -481,8 +522,11 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
     decayPercentText.textContent = `${decayMetrics.decayPercent}%`;
     decayDetailText.textContent = `経過 ${decayMetrics.elapsedDays.toFixed(1)}日`;
     decayFill.style.width = `${Math.min(100, Math.max(0, decayMetrics.decayPercent))}%`;
+    decayFill.dataset.state =
+      decayMetrics.decay >= 1 ? 'expired' : decayMetrics.decay >= 0.75 ? 'critical' : 'normal';
 
     simulateViewBtn.disabled = isProcessing;
+    rerollSeedBtn.disabled = isProcessing;
     exportPngBtn.disabled = isProcessing;
     saveFilmBtn.disabled = isProcessing;
   };
@@ -511,27 +555,39 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
         imageData: parsed.imageData,
       };
 
+      const decayMetrics = calculateDecay(
+        nextParsed.header.viewCount,
+        nextParsed.header.createdAt
+      );
+      const isExpired = decayMetrics.decay >= 1;
+
       let statusText: string;
       let statusTone: StatusTone;
 
       if (handle !== null) {
         const overwriteResult = await overwriteFilmFile(handle, incremented.bytes);
         if (overwriteResult.overwritten) {
-          statusText = '閲覧回数を自動更新しました';
-          statusTone = 'success';
+          statusText = isExpired
+            ? '閲覧回数を自動更新しました。フィルムの寿命（劣化 100%）に達し、画像は完全に劣化しました。'
+            : '閲覧回数を自動更新しました';
+          statusTone = isExpired ? 'warning' : 'success';
         } else {
           const reasonText = overwriteResult.reason ?? '書き込みできませんでした';
-          statusText = `元ファイルへの自動更新をスキップしました（${reasonText}）。「.film ファイルを保存」から手動で保存できます。`;
+          statusText = isExpired
+            ? `フィルムの寿命（劣化 100%）に達し、画像は完全に劣化しました。元ファイルへの自動更新はスキップされました（${reasonText}）。`
+            : `元ファイルへの自動更新をスキップしました（${reasonText}）。「.film ファイルを保存」から手動で保存できます。`;
           statusTone = 'warning';
         }
       } else if (hasFilePickerApi) {
-        statusText =
-          'D&D／ファイル選択で開いたため元ファイルは上書きされません。更新版を残す場合は「.film ファイルを保存」を押してください。';
-        statusTone = 'info';
+        statusText = isExpired
+          ? 'フィルムの寿命（劣化 100%）に達し、画像は完全に劣化しました。（D&D／ファイル選択のため元ファイルは未変更）'
+          : 'D&D／ファイル選択で開いたため元ファイルは上書きされません。更新版を残す場合は「.film ファイルを保存」を押してください。';
+        statusTone = isExpired ? 'warning' : 'info';
       } else {
-        statusText =
-          'このブラウザは自動上書き非対応のため閲覧回数のみプレビュー更新しました。「.film ファイルを保存」からダウンロードできます。';
-        statusTone = 'info';
+        statusText = isExpired
+          ? 'フィルムの寿命（劣化 100%）に達し、画像は完全に劣化しました。「.film ファイルを保存」からダウンロードできます。'
+          : 'このブラウザは自動上書き非対応のため閲覧回数のみプレビュー更新しました。「.film ファイルを保存」からダウンロードできます。';
+        statusTone = isExpired ? 'warning' : 'info';
       }
 
       currentSession = {
@@ -715,8 +771,46 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
         },
       };
 
+      const nextDecay = calculateDecay(
+        incremented.header.viewCount,
+        incremented.header.createdAt
+      );
+      if (nextDecay.decay >= 1) {
+        setSaveStatus(
+          'フィルムの寿命に達しました（劣化 100%）。画像は完全に劣化し判別できなくなりました。',
+          'warning'
+        );
+      } else {
+        setSaveStatus(
+          '劣化テスト（+1回閲覧）を適用しました。元ファイルは変更されていません。保存するには「.film ファイルを保存」を使用してください。',
+          'info'
+        );
+      }
+      renderCurrentSession();
+    } catch (error: unknown) {
+      showError(extractErrorMessage(error));
+    }
+  });
+
+  // 劣化パターン変更（シード再抽選）：元ファイルは上書きせず、シードのみ差し替えて再描画
+  rerollSeedBtn.addEventListener('click', () => {
+    if (!currentSession || isProcessing) return;
+    clearError();
+
+    try {
+      const updated = updateFilmSeed(currentSession.bytes);
+      currentSession = {
+        ...currentSession,
+        bytes: updated.bytes,
+        parsed: {
+          header: updated.header,
+          imageData: currentSession.parsed.imageData,
+        },
+      };
+
+      const profileLabel = describeFilmDecayProfile(updated.header.seed);
       setSaveStatus(
-        '劣化テスト（+1回閲覧）を適用しました。元ファイルは変更されていません。保存するには「.film ファイルを保存」を使用してください。',
+        `劣化パターンを変更しました（${profileLabel}）。元ファイルは未変更です。`,
         'info'
       );
       renderCurrentSession();

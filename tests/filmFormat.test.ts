@@ -13,6 +13,7 @@ import {
   MAX_UINT32,
   mimeCodeToType,
   mimeTypeToCode,
+  updateFilmSeed,
 } from '../src/core/filmFormat';
 import type { FilmFormatErrorCode, FilmMimeCode } from '../src/types/film';
 
@@ -260,5 +261,33 @@ describe('filmFormat', () => {
     const step2 = incrementFilmViewCount(step1.bytes, 1);
     expect(step2.header.viewCount).toBe(MAX_UINT32);
     expect(decodeFilm(step2.bytes).header.viewCount).toBe(MAX_UINT32);
+  });
+
+  it('updateFilmSeed はシード指定更新・自動再抽選の双方で他ヘッダーと画像本体を非破壊保持する', () => {
+    const body = createSampleBody(96);
+    const original = encodeFilm({
+      createdAt: 1_700_000_000_000,
+      viewCount: 5,
+      seed: 0x11223344,
+      mimeCode: 3,
+      imageData: body,
+    });
+    const snapshotBefore = original.slice();
+
+    // シード明示指定
+    const explicit = updateFilmSeed(original, 0xaabbccdd);
+    expect(explicit.header.seed).toBe(0xaabbccdd);
+    expect(explicit.header.viewCount).toBe(5);
+    expect(explicit.header.createdAt).toBe(1_700_000_000_000);
+    expect(explicit.bytes.slice(FILM_HEADER_SIZE)).toEqual(body);
+    expect(explicit.bytes.slice(0, 20)).toEqual(original.slice(0, 20));
+    expect(explicit.bytes.slice(24, 32)).toEqual(original.slice(24, 32));
+    expect(original).toEqual(snapshotBefore);
+
+    // ランダム再抽選（必ず元と異なるシードになる）
+    const rerolled = updateFilmSeed(original);
+    expect(rerolled.header.seed).not.toBe(0x11223344);
+    expect(rerolled.bytes.slice(FILM_HEADER_SIZE)).toEqual(body);
+    expect(decodeFilm(rerolled.bytes).header.seed).toBe(rerolled.header.seed);
   });
 });
