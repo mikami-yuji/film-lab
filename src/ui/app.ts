@@ -224,12 +224,15 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
   };
 
   /**
-   * 写真に触れた瞬間、体温がうつるようにじわっと滲んで定着するクロスフェード＋淡い光の波紋を再生する。
+   * 触れた瞬間だけ時間が急速に進む 3 段階余韻アニメーションを再生する。
+   * 既存の跡は動かさず、新しく触れた場所だけが「鮮やか → セピアの記憶 → 淡い光と粒」へほどけて定着する。
    */
   const animateTouchSettle = (
     session: FilmSessionState,
-    touchX: number,
-    touchY: number
+    newTouchStartIndex: number,
+    focusX: number,
+    focusY: number,
+    durationMs: number
   ): void => {
     cancelTouchAnimation();
 
@@ -241,7 +244,7 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
       return;
     }
 
-    // 変更前と変更後のオフスクリーン Canvas を用意
+    // 1. 触れる直前（またはドラッグプレビュー直後）の Canvas 状態
     const beforeCanvas = document.createElement('canvas');
     beforeCanvas.width = width;
     beforeCanvas.height = height;
@@ -252,11 +255,26 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
     }
     beforeCtx.drawImage(canvas, 0, 0);
 
+    const { header } = session.parsed;
+    const decayMetrics = calculateDecay(header.viewCount, header.createdAt);
+
+    // 2. 中間状態：新規追加された接触点だけ 45% 進んだセピア余韻フレーム
+    const midCanvas = document.createElement('canvas');
+    midCanvas.width = session.decoded.width;
+    midCanvas.height = session.decoded.height;
+    renderFilmToCanvas(midCanvas, session.decoded, {
+      decay: decayMetrics.decay,
+      seed: header.seed,
+      viewCount: header.viewCount,
+      touchMarks: session.touchMarks,
+      newTouchStartIndex,
+      newTouchIntensityScale: 0.45,
+    });
+
+    // 3. 最終状態：時間が進み切ったフル解像度の定着フレーム
     const afterCanvas = document.createElement('canvas');
     afterCanvas.width = session.decoded.width;
     afterCanvas.height = session.decoded.height;
-    const { header } = session.parsed;
-    const decayMetrics = calculateDecay(header.viewCount, header.createdAt);
     renderFilmToCanvas(afterCanvas, session.decoded, {
       decay: decayMetrics.decay,
       seed: header.seed,
@@ -264,12 +282,15 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
       touchMarks: session.touchMarks,
     });
 
-    const durationMs = 620;
     const startTime = performance.now();
-    const rippleCenterX = touchX * width;
-    const rippleCenterY = touchY * height;
-    const minRadius = Math.max(8, Math.min(width, height) * 0.015);
-    const maxRadius = Math.max(48, Math.min(width, height) * 0.11);
+    const basePxX = focusX * width;
+    const basePxY = focusY * height;
+    const baseScale = Math.max(1, Math.min(width, height) / 600);
+    const motes = [
+      { dx: -14 * baseScale, speedY: 22 * baseScale, rStart: 6 * baseScale, rEnd: 16 * baseScale, phase: 0 },
+      { dx: 12 * baseScale, speedY: 28 * baseScale, rStart: 8 * baseScale, rEnd: 22 * baseScale, phase: 0.12 },
+      { dx: 2 * baseScale, speedY: 16 * baseScale, rStart: 5 * baseScale, rEnd: 13 * baseScale, phase: 0.24 },
+    ];
 
     let cancelled = false;
     let rafId = 0;
@@ -288,39 +309,54 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
       }
 
       const rawT = Math.min(1, Math.max(0, (now - startTime) / durationMs));
-      const eased = 1 - Math.pow(1 - rawT, 3);
+      const split = 0.42;
 
       ctx.save();
       ctx.globalCompositeOperation = 'source-over';
-      ctx.globalAlpha = 1;
-      ctx.drawImage(beforeCanvas, 0, 0, width, height);
 
-      ctx.globalAlpha = eased;
-      ctx.drawImage(afterCanvas, 0, 0, width, height);
-
-      // 触れた地点からふっと広がって消える淡い体温の光の波紋
-      const rippleAlpha = Math.sin(rawT * Math.PI) * 0.22;
-      if (rippleAlpha > 0.005) {
-        const radius = minRadius + (maxRadius - minRadius) * eased;
-        const gradient = ctx.createRadialGradient(
-          rippleCenterX,
-          rippleCenterY,
-          radius * 0.1,
-          rippleCenterX,
-          rippleCenterY,
-          radius
-        );
-        gradient.addColorStop(0, `rgba(255, 249, 238, ${rippleAlpha.toFixed(3)})`);
-        gradient.addColorStop(0.65, `rgba(255, 246, 230, ${(rippleAlpha * 0.45).toFixed(3)})`);
-        gradient.addColorStop(1, 'rgba(255, 246, 230, 0)');
-
-        ctx.globalCompositeOperation = 'screen';
+      if (rawT <= split) {
+        // 前半：色が抜けながらほのかなセピアの記憶へ遷移
+        const localT = rawT / split;
+        const eased = 1 - Math.pow(1 - localT, 2);
         ctx.globalAlpha = 1;
-        ctx.fillStyle = gradient;
+        ctx.drawImage(beforeCanvas, 0, 0, width, height);
+        ctx.globalAlpha = eased;
+        ctx.drawImage(midCanvas, 0, 0, width, height);
+      } else {
+        // 後半：ピントがほどけながら淡い光へ溶けて定着
+        const localT = (rawT - split) / (1 - split);
+        const eased = 1 - Math.pow(1 - localT, 2.5);
+        ctx.globalAlpha = 1;
+        ctx.drawImage(midCanvas, 0, 0, width, height);
+        ctx.globalAlpha = eased;
+        ctx.drawImage(afterCanvas, 0, 0, width, height);
+      }
+
+      // 触れた地点から上方向へわずかに漂い消える 3 つの小さな光の粒
+      ctx.globalCompositeOperation = 'screen';
+      ctx.globalAlpha = 1;
+      for (const mote of motes) {
+        const localM = (rawT - mote.phase) / (1 - mote.phase);
+        if (localM <= 0 || localM >= 1) {
+          continue;
+        }
+        const alpha = Math.sin(localM * Math.PI) * 0.18;
+        if (alpha <= 0.004) {
+          continue;
+        }
+        const mx = basePxX + mote.dx * localM;
+        const my = basePxY - mote.speedY * localM;
+        const mr = mote.rStart + (mote.rEnd - mote.rStart) * localM;
+        const grad = ctx.createRadialGradient(mx, my, mr * 0.1, mx, my, mr);
+        grad.addColorStop(0, `rgba(255, 249, 238, ${alpha.toFixed(3)})`);
+        grad.addColorStop(0.7, `rgba(255, 246, 228, ${(alpha * 0.55).toFixed(3)})`);
+        grad.addColorStop(1, 'rgba(255, 246, 228, 0)');
+        ctx.fillStyle = grad;
         ctx.beginPath();
-        ctx.arc(rippleCenterX, rippleCenterY, radius, 0, Math.PI * 2);
+        ctx.arc(mx, my, mr, 0, Math.PI * 2);
         ctx.fill();
       }
+
       ctx.restore();
 
       if (rawT >= 1) {
@@ -660,7 +696,7 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
 
     if (!dragSession.isDragging) {
       const distFromStart = Math.hypot(point.x - dragSession.startX, point.y - dragSession.startY);
-      if (distFromStart < 0.032) {
+      if (distFromStart < 0.045) {
         return;
       }
       dragSession.isDragging = true;
@@ -669,7 +705,7 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
         y: dragSession.startY,
         atView: header.viewCount,
       });
-    } else if (distFromLast < 0.032) {
+    } else if (distFromLast < 0.045) {
       return;
     }
 
@@ -731,7 +767,9 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
           activeDrag.strokeMarks
         );
         targetSession.touchMarks = nextTouchMarks;
-        renderCurrentSession();
+        const startIndex = Math.max(0, nextTouchMarks.length - activeDrag.strokeMarks.length);
+        const lastMark = activeDrag.strokeMarks[activeDrag.strokeMarks.length - 1];
+        animateTouchSettle(targetSession, startIndex, lastMark.x, lastMark.y, 750);
       } else {
         const nextTouchMarks = recordFilmTouchMarks(header.createdAt, header.seed, [
           {
@@ -741,7 +779,8 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
           },
         ]);
         targetSession.touchMarks = nextTouchMarks;
-        animateTouchSettle(targetSession, activeDrag.startX, activeDrag.startY);
+        const startIndex = Math.max(0, nextTouchMarks.length - 1);
+        animateTouchSettle(targetSession, startIndex, activeDrag.startX, activeDrag.startY, 1350);
       }
     } catch (error: unknown) {
       showError(extractErrorMessage(error));

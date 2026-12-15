@@ -321,6 +321,85 @@ describe('applyFilmPixelEffects', () => {
     expect(corner).toEqual({ r: 30, g: 60, b: 90 });
   });
 
+  it('輝度追従：同じ接触条件でも明るい色の方が暗い色より強く時間進行（彩度低下）する', () => {
+    const width = 32;
+    const height = 32;
+    const brightSource = createSolidPixels(width, height, 200, 120, 60, 255);
+    const darkSource = createSolidPixels(width, height, 50, 30, 15, 255);
+
+    const brightAfter = applyFilmPixelEffects(brightSource, width, height, {
+      decay: 0,
+      seed: 321,
+      viewCount: 1,
+      touchMarks: [{ x: 0.5, y: 0.5, atView: 1 }],
+    });
+    const darkAfter = applyFilmPixelEffects(darkSource, width, height, {
+      decay: 0,
+      seed: 321,
+      viewCount: 1,
+      touchMarks: [{ x: 0.5, y: 0.5, atView: 1 }],
+    });
+
+    const bRgb = samplePixelRgb(brightAfter, width, height, 0.5, 0.5);
+    const dRgb = samplePixelRgb(darkAfter, width, height, 0.5, 0.5);
+
+    const brightRetention =
+      (Math.max(bRgb.r, bRgb.g, bRgb.b) - Math.min(bRgb.r, bRgb.g, bRgb.b)) / (200 - 60);
+    const darkRetention =
+      (Math.max(dRgb.r, dRgb.g, dRgb.b) - Math.min(dRgb.r, dRgb.g, dRgb.b)) / (50 - 15);
+
+    // 明るい側の方が彩度残存率が低い（＝より早く時間が進み、影は遅れて名残を残す）
+    expect(brightRetention).toBeLessThan(darkRetention);
+  });
+
+  it('newTouchStartIndex と newTouchIntensityScale で新規接触点のみ段階進行し、既存接触点は変わらない', () => {
+    const width = 32;
+    const height = 32;
+    const source = createSolidPixels(width, height, 50, 140, 210, 255);
+    const marks = [
+      { x: 0.15, y: 0.5, atView: 1 },
+      { x: 0.85, y: 0.5, atView: 1 },
+    ];
+
+    const baseOnly = applyFilmPixelEffects(source, width, height, {
+      decay: 0,
+      seed: 777,
+      viewCount: 1,
+      touchMarks: [marks[0]],
+    });
+    const midTransition = applyFilmPixelEffects(source, width, height, {
+      decay: 0,
+      seed: 777,
+      viewCount: 1,
+      touchMarks: marks,
+      newTouchStartIndex: 1,
+      newTouchIntensityScale: 0.45,
+    });
+    const fullTransition = applyFilmPixelEffects(source, width, height, {
+      decay: 0,
+      seed: 777,
+      viewCount: 1,
+      touchMarks: marks,
+      newTouchStartIndex: 1,
+      newTouchIntensityScale: 1.0,
+    });
+
+    // 既存点 (0.15, 0.5) は一切揺れない
+    expect(samplePixelRgb(midTransition, width, height, 0.15, 0.5)).toEqual(
+      samplePixelRgb(baseOnly, width, height, 0.15, 0.5)
+    );
+    expect(samplePixelRgb(fullTransition, width, height, 0.15, 0.5)).toEqual(
+      samplePixelRgb(baseOnly, width, height, 0.15, 0.5)
+    );
+
+    // 新規点 (0.85, 0.5) だけが 0 -> 0.45 -> 1.0 と段階的に明るくなり薄れる
+    const rightBase = samplePixelRgb(baseOnly, width, height, 0.85, 0.5);
+    const rightMid = samplePixelRgb(midTransition, width, height, 0.85, 0.5);
+    const rightFull = samplePixelRgb(fullTransition, width, height, 0.85, 0.5);
+    expect(rightMid.r).toBeGreaterThan(rightBase.r);
+    expect(rightFull.r).toBeGreaterThan(rightMid.r);
+  });
+
   it('範囲外の decay 値も [0, 1] にクランプして安全に処理する', () => {
     const source = createSolidPixels(8, 8, 100, 120, 140, 255);
 

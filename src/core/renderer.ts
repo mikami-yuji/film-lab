@@ -24,13 +24,20 @@ export interface RenderOptions {
   touchMarks?: ReadonlyArray<TouchMark>;
   /** 局所ピントぼけ用の事前ぼかし済み RGBA ピクセル配列 */
   softSourcePixels?: Uint8ClampedArray;
+  /** 触れた跡全体の強度スケール（0.0〜1.0、省略時は 1.0） */
+  touchIntensityScale?: number;
+  /** 新規追加された接触点のみ段階再生する場合の開始インデックス */
+  newTouchStartIndex?: number;
+  /** newTouchStartIndex 以降の接触点に適用する強度スケール（0.0〜1.0） */
+  newTouchIntensityScale?: number;
 }
 
-/** バウンディングボックス最適化済みの「触れた跡」パラメータ */
+/** バウンディングボックス最適化済みの「触れた跡」ガウスパラメータ */
 interface PreparedTouchMark {
   x: number;
   y: number;
-  baseRadius: number;
+  invSigmaSqScaled: number;
+  invCutoffSq: number;
   timeAdvance: number;
   minNx: number;
   maxNx: number;
@@ -51,8 +58,9 @@ interface BokehOrbSpec {
 /** 記憶が薄れた先に到達する淡い乳白色の光 */
 const MEMORY_LIGHT_RGB: readonly [number, number, number] = [244, 241, 235];
 
-/** 和紙滲みノイズの格子サイズ */
-const WASHI_GRID_SIZE = 24;
+/** 2オクターブ fBm ノイズの格子サイズ */
+const COARSE_GRID_SIZE = 20;
+const FINE_GRID_SIZE = 44;
 
 /**
  * 劣化係数を 0.0〜1.0 に安全にクランプする。
@@ -72,10 +80,10 @@ function clampRange(value: number, min: number, max: number): number {
 }
 
 /**
- * 決定的な 2D 和紙滲みノイズ格子を生成する。
+ * 決定的な 2D バリューノイズ格子を生成する。
  */
-function createWashiNoiseGrid(seed: number, gridW: number, gridH: number): Float32Array {
-  const prng = createPrng((seed ^ 0x4f7a31b9) >>> 0);
+function createNoiseGrid(seed: number, gridW: number, gridH: number): Float32Array {
+  const prng = createPrng(seed >>> 0);
   const grid = new Float32Array(gridW * gridH);
   for (let i = 0; i < grid.length; i += 1) {
     grid[i] = prng();
@@ -84,9 +92,9 @@ function createWashiNoiseGrid(seed: number, gridW: number, gridH: number): Float
 }
 
 /**
- * 2D 和紙滲みノイズ格子をバイリニア＋スムーズステップ補間でサンプリングする。
+ * 2D バリューノイズ格子をバイリニア＋スムーズステップ補間でサンプリングする。
  */
-function sampleWashiNoise(
+function sampleNoiseGrid(
   grid: Float32Array,
   gridW: number,
   gridH: number,
@@ -221,45 +229,59 @@ export function createWorkingFilmImage(
 }
 
 /**
- * 触れた跡（TouchMark）一覧から、空間カリング用バウンディングボックスと
- * 局所時間進行パラメータを事前計算する。
+ * 触れた跡（TouchMark）一覧から、超ソフトガウス減衰・空間カリング用境界・
+ * 局所時間加速量を事前計算する。
  */
 function prepareTouchMarks(
-  touchMarks: ReadonlyArray<TouchMark> | undefined,
+  options: RenderOptions,
   currentView: number,
   aspect: number,
 ): PreparedTouchMark[] {
+  const touchMarks = options.touchMarks;
   if (!touchMarks || touchMarks.length === 0) {
     return [];
   }
 
   const prepared: PreparedTouchMark[] = [];
   const safeAspect = Math.max(0.1, aspect);
+  const globalScale = clampRange(options.touchIntensityScale ?? 1, 0, 1);
+  const splitIndex = options.newTouchStartIndex;
+  const newScale = clampRange(options.newTouchIntensityScale ?? 1, 0, 1);
 
-  for (const mark of touchMarks) {
+  for (let i = 0; i < touchMarks.length; i += 1) {
+    const mark = touchMarks[i];
     if (!Number.isFinite(mark.x) || !Number.isFinite(mark.y)) {
       continue;
     }
+    const intensityScale =
+      splitIndex !== undefined && i >= splitIndex ? newScale : globalScale;
+    if (intensityScale <= 0) {
+      continue;
+    }
+
     const safeAtView = Number.isFinite(mark.atView) ? Math.max(0, mark.atView) : 0;
     const age = Math.max(0, currentView - safeAtView);
-    const baseRadius = 0.052 + Math.min(8, age) * 0.014;
-    const timeAdvance = Math.min(0.45, 0.20 + age * 0.045);
+    const sigma = 0.085 + Math.min(8, age) * 0.015;
+    const cutoffRadius = sigma * 2.15;
+    const timeAdvance = Math.min(0.75, (0.48 + age * 0.055) * intensityScale);
+    if (timeAdvance <= 0) {
+      continue;
+    }
 
-    // 和紙ノイズ係数 (0.72 + 0.56 * 1.0 = 1.28) に余裕を持たせた 1.32 倍でカリング領域を確定
-    const maxRadius = baseRadius * 1.32;
-    const maxRx = maxRadius / safeAspect;
+    const maxRx = cutoffRadius / safeAspect;
     const clampedX = clampRange(mark.x, 0, 1);
     const clampedY = clampRange(mark.y, 0, 1);
 
     prepared.push({
       x: clampedX,
       y: clampedY,
-      baseRadius,
+      invSigmaSqScaled: 1 / (sigma * sigma * 0.85),
+      invCutoffSq: 1 / (cutoffRadius * cutoffRadius),
       timeAdvance,
       minNx: clampedX - maxRx,
       maxNx: clampedX + maxRx,
-      minNy: clampedY - maxRadius,
-      maxNy: clampedY + maxRadius,
+      minNy: clampedY - cutoffRadius,
+      maxNy: clampedY + cutoffRadius,
     });
   }
 
@@ -271,10 +293,10 @@ function prepareTouchMarks(
  * 元配列 `sourcePixels` は一切変更せず、新しい `Uint8ClampedArray` を返す。
  *
  * アルゴリズム構成:
- * - `baseDecay === 0` かつ触れた跡がない場合: 元写真と完全に同一のピクセル配列を返す。
- * - 触れた跡がある場合: 和紙に水が滲むような 2D ノイズ境界の内側だけ局所的に時間（`touchAdvance`）が進み、
- *   周囲より一足先に色抜け・ピントの甘さ（`softSourcePixels` ブレンド）・淡い光への溶け込みが進行する。
- *   触れていない領域は `localDecay = baseDecay` のまま一切影響を受けない。
+ * - 触れた場所の周辺では、超ソフトなガウス減衰・2オクターブ fBm 揺らぎ・写真自身の輝度追従
+ *   （光が当たっていた明るい部分から先に色褪せて溶け、影は名残惜しく遅れて残る）によって
+ *   局所的に時間が急速に進む。
+ * - 触れていない領域は `localDecay = baseDecay` のまま影響を受けない。
  *
  * @param sourcePixels 基準の RGBA ピクセル配列
  * @param width 画像の幅（px）
@@ -301,7 +323,7 @@ export function applyFilmPixelEffects(
     options.viewCount !== undefined && Number.isFinite(options.viewCount)
       ? Math.max(1, Math.floor(options.viewCount))
       : Math.round(1 + baseDecay * 9);
-  const preparedMarks = prepareTouchMarks(options.touchMarks, currentView, aspect);
+  const preparedMarks = prepareTouchMarks(options, currentView, aspect);
   const hasMarks = preparedMarks.length > 0;
 
   if (baseDecay === 0 && !hasMarks) {
@@ -318,8 +340,11 @@ export function applyFilmPixelEffects(
       ? options.softSourcePixels
       : null;
 
-  const washiGrid = hasMarks
-    ? createWashiNoiseGrid(options.seed, WASHI_GRID_SIZE, WASHI_GRID_SIZE)
+  const coarseGrid = hasMarks
+    ? createNoiseGrid((options.seed ^ 0x4f7a31b9) >>> 0, COARSE_GRID_SIZE, COARSE_GRID_SIZE)
+    : null;
+  const fineGrid = hasMarks
+    ? createNoiseGrid((options.seed ^ 0x9e3779b9) >>> 0, FINE_GRID_SIZE, FINE_GRID_SIZE)
     : null;
 
   const invW = safeWidth > 1 ? 1 / (safeWidth - 1) : 0;
@@ -332,41 +357,47 @@ export function applyFilmPixelEffects(
     let g = sourcePixels[offset + 1];
     let b = sourcePixels[offset + 2];
 
-    // 1. 触れた場所だけの局所的な時間進行（和紙のような不規則な滲み境界）
+    // 1. 触れた場所だけの輝度追従・超ソフトガウス時間加速
     let touchAdvance = 0;
-    if (hasMarks && washiGrid) {
+    if (hasMarks && coarseGrid && fineGrid) {
       const px = i % safeWidth;
       const py = Math.floor(i / safeWidth);
       const nx = px * invW;
       const ny = py * invH;
 
-      let washiSampled = -1;
+      let fbmSampled = -1;
+      let lumaBias = 1;
+
       for (let m = 0; m < preparedMarks.length; m += 1) {
         const mark = preparedMarks[m];
         if (nx < mark.minNx || nx > mark.maxNx || ny < mark.minNy || ny > mark.maxNy) {
           continue;
         }
-        if (washiSampled < 0) {
-          washiSampled = sampleWashiNoise(
-            washiGrid,
-            WASHI_GRID_SIZE,
-            WASHI_GRID_SIZE,
-            nx,
-            ny,
-          );
-        }
 
-        const effectiveRadius = mark.baseRadius * (0.72 + 0.56 * washiSampled);
         const dx = (nx - mark.x) * aspect;
         const dy = ny - mark.y;
         const distSq = dx * dx + dy * dy;
-        const radSq = effectiveRadius * effectiveRadius;
-        if (distSq < radSq) {
-          const ratioSq = distSq / radSq;
-          const factor = 1 - ratioSq;
-          const w = factor * factor;
-          touchAdvance = Math.min(1, 1 - (1 - touchAdvance) * (1 - w * mark.timeAdvance));
+        const edgeFade = 1 - distSq * mark.invCutoffSq;
+        if (edgeFade <= 0) {
+          continue;
         }
+
+        if (fbmSampled < 0) {
+          const n1 = sampleNoiseGrid(coarseGrid, COARSE_GRID_SIZE, COARSE_GRID_SIZE, nx, ny);
+          const n2 = sampleNoiseGrid(fineGrid, FINE_GRID_SIZE, FINE_GRID_SIZE, nx, ny);
+          fbmSampled = n1 * 0.65 + n2 * 0.35;
+          const srcLumaNorm = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+          // 明るい場所ほど一足先に光へ溶け、影の部分はわずかに遅れて名残を残す
+          lumaBias = 0.58 + 0.72 * srcLumaNorm;
+        }
+
+        const gauss = Math.exp(-distSq * mark.invSigmaSqScaled);
+        const noiseMod = 0.62 + 0.72 * fbmSampled;
+        const contrib = Math.min(
+          1,
+          gauss * edgeFade * edgeFade * noiseMod * lumaBias * mark.timeAdvance,
+        );
+        touchAdvance = Math.min(1, 1 - (1 - touchAdvance) * (1 - contrib));
       }
     }
 
@@ -383,9 +414,9 @@ export function applyFilmPixelEffects(
       continue;
     }
 
-    // 2. 触れた場所だけ局所的にピントを甘くする（softSourcePixels との滑らかなブレンド）
+    // 2. 触れた場所だけ局所的にピントをほどく（softSourcePixels との滑らかなブレンド）
     if (touchAdvance > 0 && softPixels) {
-      const blurMix = Math.min(1, Math.pow(touchAdvance, 0.9) * 0.95);
+      const blurMix = Math.min(1, Math.pow(touchAdvance, 0.85) * 0.98);
       r = r * (1 - blurMix) + softPixels[offset] * blurMix;
       g = g * (1 - blurMix) + softPixels[offset + 1] * blurMix;
       b = b * (1 - blurMix) + softPixels[offset + 2] * blurMix;
@@ -434,7 +465,6 @@ export function applyFilmPixelEffects(
 
 /**
  * 2段階の高品質リサイズにより、モザイク感のない柔らかな光学風ピントぼけを生成する。
- * `decay <= 0.18` の場合はボケを適用せず元配列をそのまま返す。
  */
 function createOpticalSoftPixels(
   decoded: DecodedFilmImage,
@@ -659,13 +689,92 @@ function drawBokehOrbs(
 }
 
 /**
+ * 触れた場所に残る「小さな光の記憶（局所玉ボケ）」を繊細に浮かばせる。
+ * 代表点（最大 10 箇所）の元画像色を淡く帯びた光の粒を描画する。
+ */
+function drawTouchLightEchoes(
+  context: CanvasRenderingContext2D,
+  decoded: DecodedFilmImage,
+  options: RenderOptions,
+): void {
+  const touchMarks = options.touchMarks;
+  if (!touchMarks || touchMarks.length === 0) {
+    return;
+  }
+
+  const globalScale = clampRange(options.touchIntensityScale ?? 1, 0, 1);
+  const splitIndex = options.newTouchStartIndex;
+  const newScale = clampRange(options.newTouchIntensityScale ?? 1, 0, 1);
+
+  const selected: Array<{ x: number; y: number; scale: number; index: number }> = [];
+  for (let i = touchMarks.length - 1; i >= 0 && selected.length < 10; i -= 1) {
+    const mark = touchMarks[i];
+    if (!Number.isFinite(mark.x) || !Number.isFinite(mark.y)) {
+      continue;
+    }
+    const scale = splitIndex !== undefined && i >= splitIndex ? newScale : globalScale;
+    if (scale <= 0.1) {
+      continue;
+    }
+    const nx = clampRange(mark.x, 0, 1);
+    const ny = clampRange(mark.y, 0, 1);
+    const tooClose = selected.some((s) => Math.hypot(s.x - nx, s.y - ny) < 0.09);
+    if (!tooClose) {
+      selected.push({ x: nx, y: ny, scale, index: i });
+    }
+  }
+
+  if (selected.length === 0) {
+    return;
+  }
+
+  const { width, height } = decoded;
+  const pixels = decoded.imageData.data;
+  const diagonal = Math.hypot(width, height);
+  const prng = createPrng((options.seed ^ 0x55aa33cc) >>> 0);
+
+  context.save();
+  context.globalCompositeOperation = 'screen';
+
+  for (const item of selected) {
+    const sx = Math.min(width - 1, Math.max(0, Math.round(item.x * (width - 1))));
+    const sy = Math.min(height - 1, Math.max(0, Math.round(item.y * (height - 1))));
+    const pOff = (sy * width + sx) * 4;
+    const orbR = Math.round(pixels[pOff] * 0.25 + 255 * 0.75);
+    const orbG = Math.round(pixels[pOff + 1] * 0.25 + 250 * 0.75);
+    const orbB = Math.round(pixels[pOff + 2] * 0.25 + 238 * 0.75);
+
+    const orbCount = 1 + (item.index % 2);
+    for (let k = 0; k < orbCount; k += 1) {
+      const offsetX = (prng() - 0.5) * 0.07;
+      const offsetY = (prng() - 0.5) * 0.07;
+      const cx = clampRange(item.x + offsetX, 0.03, 0.97) * width;
+      const cy = clampRange(item.y + offsetY, 0.03, 0.97) * height;
+      const radius = diagonal * (0.018 + prng() * 0.024);
+      const alpha = (0.10 + prng() * 0.14) * item.scale;
+
+      const gradient = context.createRadialGradient(cx, cy, radius * 0.1, cx, cy, radius);
+      gradient.addColorStop(0, `rgba(${orbR}, ${orbG}, ${orbB}, ${(alpha * 0.65).toFixed(3)})`);
+      gradient.addColorStop(0.75, `rgba(${orbR}, ${orbG}, ${orbB}, ${(alpha * 0.9).toFixed(3)})`);
+      gradient.addColorStop(1, `rgba(${orbR}, ${orbG}, ${orbB}, 0)`);
+
+      context.fillStyle = gradient;
+      context.beginPath();
+      context.arc(cx, cy, radius, 0, Math.PI * 2);
+      context.fill();
+    }
+  }
+
+  context.restore();
+}
+
+/**
  * キャッシュされた未加工 `ImageData` を基準に、
- * 「1回目無劣化 → 色が抜ける → ピントが甘くなる → 触れた場所が和紙のように滲みながら先に進む → 光の玉ボケが残る」
- * 記憶の薄れ表現を Canvas へ描画する。
+ * 記憶の薄れと「触れた場所だけの急速な時間進行」を Canvas へ描画する。
  *
  * @param canvas 描画先 HTMLCanvasElement
  * @param decoded デコード済みの未加工画像データ
- * @param options 劣化度・シード値・閲覧回数・触れた跡を含む描画オプション
+ * @param options 描画オプション
  */
 export function renderFilmToCanvas(
   canvas: HTMLCanvasElement,
@@ -694,7 +803,6 @@ export function renderFilmToCanvas(
   const decay = clampDecay(options.decay);
   const hasTouchMarks = Boolean(options.touchMarks && options.touchMarks.length > 0);
   if (decay === 0 && !hasTouchMarks) {
-    // 1回目かつ触れた跡がない場合は元写真そのままを描画する
     context.putImageData(decoded.imageData, 0, 0);
     return;
   }
@@ -720,8 +828,8 @@ export function renderFilmToCanvas(
   outputImageData.data.set(processedPixels);
   context.putImageData(outputImageData, 0, 0);
 
-  // 元写真の明るい場所から抽出した光の玉ボケを重ねる
   drawBokehOrbs(context, decoded, decay, options.seed);
+  drawTouchLightEchoes(context, decoded, options);
 }
 
 /**
