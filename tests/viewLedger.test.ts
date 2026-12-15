@@ -115,14 +115,14 @@ describe('viewLedger', () => {
     const ignored = recordFilmTouchMark(createdAt, seed, Number.NaN, 0.5, 5);
     expect(ignored).toEqual([{ x: 0, y: 1, atView: 4 }]);
 
-    // 16件を超えると古いものから押し出されて最新16件のみ保持される
-    for (let i = 1; i <= 20; i += 1) {
-      recordFilmTouchMark(createdAt, seed, i / 20, 0.5, 4 + i);
+    // 64件を超えると古いものから押し出されて最新64件のみ保持される
+    for (let i = 1; i <= 70; i += 1) {
+      recordFilmTouchMark(createdAt, seed, i / 70, 0.5, 4 + i);
     }
     const stored = getRecordedTouchMarks(createdAt, seed);
-    expect(stored).toHaveLength(16);
-    expect(stored[0].atView).toBe(9);
-    expect(stored[15].atView).toBe(24);
+    expect(stored).toHaveLength(64);
+    expect(stored[0].atView).toBe(11);
+    expect(stored[63].atView).toBe(74);
   });
 
   it('localStorage の touches に不正な要素が混ざっていても安全にサニタイズして読み込む', () => {

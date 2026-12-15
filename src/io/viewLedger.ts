@@ -8,7 +8,7 @@ import { MAX_UINT32 } from '../core/filmFormat';
 
 const LEDGER_STORAGE_KEY = 'film-lab:view-ledger:v1';
 const MAX_LEDGER_ENTRIES = 500;
-const MAX_TOUCH_MARKS_PER_FILM = 16;
+const MAX_TOUCH_MARKS_PER_FILM = 64;
 
 /** 写真に触れた（クリックした）位置と回数の記録 */
 export interface TouchMark {
@@ -223,7 +223,7 @@ export function getRecordedTouchMarks(createdAt: number, seed: number): TouchMar
 }
 
 /**
- * 指定フィルムに新しい「触れた跡」を追加記録する（1枚あたり最大 16 個、古いものから押し出し）。
+ * 指定フィルムに新しい「触れた跡」を追加記録する（1枚あたり最大 64 個、古いものから押し出し）。
  * 非有限座標が渡された場合は既存の跡を変更せずそのまま返す。
  *
  * @param createdAt 作成日時（ms）

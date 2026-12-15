@@ -200,8 +200,20 @@ export function applyFilmPixelEffects(
   }
 
   const decay = clampDecay(options.decay);
-  if (decay === 0) {
-    // 1回目は元写真そのままを返す
+  const currentView =
+    options.viewCount !== undefined && Number.isFinite(options.viewCount)
+      ? Math.max(1, Math.floor(options.viewCount))
+      : Math.round(1 + decay * 9);
+  const preparedMarks = prepareTouchMarks(
+    options.touchMarks,
+    currentView,
+    decay,
+    options.seed,
+  );
+  const hasMarks = preparedMarks.length > 0;
+
+  if (decay === 0 && !hasMarks) {
+    // 1回目かつ触れた跡がない場合は元写真そのままを返す
     return new Uint8ClampedArray(sourcePixels);
   }
 
@@ -223,18 +235,7 @@ export function applyFilmPixelEffects(
   const lightDissolve = decay >= 1 ? 1 : Math.pow(decay, 1.55) * 0.94;
   const survival = 1 - lightDissolve;
 
-  // 3. 触れた場所の擦れパラメータ準備
-  const currentView =
-    options.viewCount !== undefined && Number.isFinite(options.viewCount)
-      ? Math.max(1, Math.floor(options.viewCount))
-      : Math.round(1 + decay * 9);
-  const preparedMarks = prepareTouchMarks(
-    options.touchMarks,
-    currentView,
-    decay,
-    options.seed,
-  );
-  const hasMarks = preparedMarks.length > 0;
+  // 3. 触れた場所の擦れパラメータ準備（上段で準備済みの preparedMarks / hasMarks を利用）
   const aspect = safeWidth / safeHeight;
 
   // 4. ごく繊細な印画紙の微粒子（主張しすぎない振幅）
@@ -289,6 +290,13 @@ export function applyFilmPixelEffects(
       }
 
       if (totalWear > 0) {
+        // 触れた場所だけは色もわずかに抜けながら白く曇って擦り切れる
+        const wearDesat = Math.min(0.65, totalWear * 0.7);
+        const wearLuma = 0.299 * r + 0.587 * g + 0.114 * b;
+        r = r + (wearLuma - r) * wearDesat;
+        g = g + (wearLuma - g) * wearDesat;
+        b = b + (wearLuma - b) * wearDesat;
+
         const clampedWear = Math.min(0.92, totalWear);
         r = r * (1 - clampedWear) + TOUCH_WEAR_RGB[0] * clampedWear;
         g = g * (1 - clampedWear) + TOUCH_WEAR_RGB[1] * clampedWear;
@@ -578,8 +586,9 @@ export function renderFilmToCanvas(
   }
 
   const decay = clampDecay(options.decay);
-  if (decay === 0) {
-    // 1回目は元写真そのままを描画する
+  const hasTouchMarks = Boolean(options.touchMarks && options.touchMarks.length > 0);
+  if (decay === 0 && !hasTouchMarks) {
+    // 1回目かつ触れた跡がない場合は元写真そのままを描画する
     context.putImageData(decoded.imageData, 0, 0);
     return;
   }

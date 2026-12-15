@@ -257,6 +257,27 @@ describe('applyFilmPixelEffects', () => {
     expect(centerTouched.r).toBeGreaterThan(cornerTouched.r + 45);
   });
 
+  it('decay=0（1回目）で touchMarks がある場合、触れた箇所だけが擦り切れ、触れていない場所は元画像と完全一致する', () => {
+    const width = 32;
+    const height = 32;
+    const vividSource = createSolidPixels(width, height, 60, 120, 200, 255);
+
+    const touchedAtZero = applyFilmPixelEffects(vividSource, width, height, {
+      decay: 0,
+      seed: 123,
+      viewCount: 1,
+      touchMarks: [{ x: 0.5, y: 0.5, atView: 1 }],
+    });
+
+    const centerPixel = samplePixelRgb(touchedAtZero, width, height, 0.5, 0.5);
+    const cornerPixel = samplePixelRgb(touchedAtZero, width, height, 0.02, 0.02);
+
+    // 触れた中心はうっすら白く曇って明るくなる（元の r=60 から明確に増加）
+    expect(centerPixel.r).toBeGreaterThan(85);
+    // 触れていない遠方は全体劣化ゼロ（元画像 RGB と完全一致）
+    expect(cornerPixel).toEqual({ r: 60, g: 120, b: 200 });
+  });
+
   it('範囲外の decay 値も [0, 1] にクランプして安全に処理する', () => {
     const source = createSolidPixels(8, 8, 100, 120, 140, 255);
 

@@ -1,6 +1,6 @@
 // .film Lab Service Worker（Network-First + オフラインキャッシュフォールバック）
 
-const CACHE_NAME = 'film-lab-v3';
+const CACHE_NAME = 'film-lab-v4';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(self.skipWaiting());

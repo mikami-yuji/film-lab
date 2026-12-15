@@ -461,7 +461,7 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
     });
   });
 
-  // 写真をクリックするたびに触れた座標を記録し、劣化を +1 進行させる（台帳更新＋直列上書き）
+  // 写真をクリック（触れる）と、閲覧回数（全体劣化）は進めず触れた場所だけを擦り切れさせる
   canvas.addEventListener('click', (event: MouseEvent) => {
     if (!currentSession || isProcessing) return;
     clearError();
@@ -479,47 +479,24 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
           ? Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height))
           : 0.5;
 
-      const recordedCount = getRecordedViewCount(header.createdAt, header.seed);
-      // 通常画像変換直後（0回＝すでに1回目を表示中）のクリックでは 2回目から劣化を開始させる
-      const baseCount = Math.max(header.viewCount, recordedCount, 1);
-      const nextCount = Math.min(MAX_UINT32, baseCount + 1);
-      const updated = setFilmViewCount(targetSession.bytes, nextCount);
-      recordFilmViewCount(
-        updated.header.createdAt,
-        updated.header.seed,
-        updated.header.viewCount
-      );
       const nextTouchMarks = recordFilmTouchMark(
-        updated.header.createdAt,
-        updated.header.seed,
+        header.createdAt,
+        header.seed,
         normX,
         normY,
-        updated.header.viewCount
+        header.viewCount
       );
-
-      targetSession.bytes = updated.bytes;
-      targetSession.parsed = {
-        header: updated.header,
-        imageData: targetSession.parsed.imageData,
-      };
       targetSession.touchMarks = nextTouchMarks;
 
       renderCurrentSession();
-
-      if (targetSession.handle !== null) {
-        void enqueueOverwriteForSession(targetSession, updated.bytes);
-      }
     } catch (error: unknown) {
       showError(extractErrorMessage(error));
     }
   });
 
   // launchQueue 等で起動直後の上書きが拒否されていた場合、画面操作時に静かに再試行する
-  shell.addEventListener('click', (event) => {
+  shell.addEventListener('click', () => {
     if (!currentSession || !currentSession.pendingOverwrite || !currentSession.handle) {
-      return;
-    }
-    if (event.target === canvas) {
       return;
     }
     void enqueueOverwriteForSession(currentSession, currentSession.bytes);
