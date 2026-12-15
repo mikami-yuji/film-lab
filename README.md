@@ -127,3 +127,12 @@ npm run preview
 1. GitHub リポジトリの **Settings** → **Pages** を開きます。
 2. **Build and deployment** の **Source** を **GitHub Actions** に変更します。
 3. `main` ブランチへプッシュすると自動でビルド・公開され、公開 URL からそのまま PWA インストールできます。
+
+---
+
+## Windows エクスプローラーで `.film` に専用アイコンを表示する
+
+[`windows/`](windows/) ディレクトリに、専用の 35mm フィルムアイコン（[`windows/film-file.ico`](windows/film-file.ico)）と登録／解除スクリプトを同梱しています。
+
+- **アイコンを登録する**: [`windows/register-icon.bat`](windows/register-icon.bat) をダブルクリックします（管理者権限不要・ユーザー単位 `HKCU` のみに設定し、PWA のダブルクリック起動設定も維持します）。
+- **元に戻す（解除する）**: [`windows/unregister-icon.bat`](windows/unregister-icon.bat) をダブルクリックします。
