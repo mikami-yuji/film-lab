@@ -257,25 +257,68 @@ describe('applyFilmPixelEffects', () => {
     expect(centerTouched.r).toBeGreaterThan(cornerTouched.r + 45);
   });
 
-  it('decay=0（1回目）で touchMarks がある場合、触れた箇所だけが擦り切れ、触れていない場所は元画像と完全一致する', () => {
+  it('decay=0（1回目）で touchMarks がある場合、触れた箇所だけ時間が先に進み、複数回触れるとさらに薄れ、触れていない場所は元画像と完全一致する', () => {
     const width = 32;
     const height = 32;
-    const vividSource = createSolidPixels(width, height, 60, 120, 200, 255);
+    const vividSource = createSolidPixels(width, height, 60, 120, 220, 255);
 
-    const touchedAtZero = applyFilmPixelEffects(vividSource, width, height, {
+    const onceTouched = applyFilmPixelEffects(vividSource, width, height, {
       decay: 0,
       seed: 123,
       viewCount: 1,
       touchMarks: [{ x: 0.5, y: 0.5, atView: 1 }],
     });
+    const thriceTouched = applyFilmPixelEffects(vividSource, width, height, {
+      decay: 0,
+      seed: 123,
+      viewCount: 1,
+      touchMarks: [
+        { x: 0.5, y: 0.5, atView: 1 },
+        { x: 0.5, y: 0.5, atView: 1 },
+        { x: 0.5, y: 0.5, atView: 1 },
+      ],
+    });
 
-    const centerPixel = samplePixelRgb(touchedAtZero, width, height, 0.5, 0.5);
-    const cornerPixel = samplePixelRgb(touchedAtZero, width, height, 0.02, 0.02);
+    const centerOnce = samplePixelRgb(onceTouched, width, height, 0.5, 0.5);
+    const centerThrice = samplePixelRgb(thriceTouched, width, height, 0.5, 0.5);
+    const cornerOnce = samplePixelRgb(onceTouched, width, height, 0.02, 0.02);
 
-    // 触れた中心はうっすら白く曇って明るくなる（元の r=60 から明確に増加）
-    expect(centerPixel.r).toBeGreaterThan(85);
+    const origSpread = 220 - 60;
+    const onceSpread =
+      Math.max(centerOnce.r, centerOnce.g, centerOnce.b) -
+      Math.min(centerOnce.r, centerOnce.g, centerOnce.b);
+    const thriceSpread =
+      Math.max(centerThrice.r, centerThrice.g, centerThrice.b) -
+      Math.min(centerThrice.r, centerThrice.g, centerThrice.b);
+
+    // 触れた中心は彩度が落ちて時間が進み、複数回触れるとさらに薄れて淡色化する
+    expect(onceSpread).toBeLessThan(origSpread - 20);
+    expect(thriceSpread).toBeLessThan(onceSpread);
+    expect(centerThrice.r).toBeGreaterThan(centerOnce.r);
+
     // 触れていない遠方は全体劣化ゼロ（元画像 RGB と完全一致）
-    expect(cornerPixel).toEqual({ r: 60, g: 120, b: 200 });
+    expect(cornerOnce).toEqual({ r: 60, g: 120, b: 220 });
+  });
+
+  it('softSourcePixels が渡された場合、触れた箇所だけぼけピクセルが混ざり、触れていない箇所は元ピクセルが保たれる', () => {
+    const width = 32;
+    const height = 32;
+    const sharpSource = createSolidPixels(width, height, 30, 60, 90, 255);
+    const softSource = createSolidPixels(width, height, 210, 210, 210, 255);
+
+    const blended = applyFilmPixelEffects(sharpSource, width, height, {
+      decay: 0,
+      seed: 456,
+      viewCount: 1,
+      touchMarks: [{ x: 0.5, y: 0.5, atView: 1 }],
+      softSourcePixels: softSource,
+    });
+
+    const center = samplePixelRgb(blended, width, height, 0.5, 0.5);
+    const corner = samplePixelRgb(blended, width, height, 0.02, 0.02);
+
+    expect(center.r).toBeGreaterThan(75);
+    expect(corner).toEqual({ r: 30, g: 60, b: 90 });
   });
 
   it('範囲外の decay 値も [0, 1] にクランプして安全に処理する', () => {

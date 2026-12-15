@@ -7,6 +7,7 @@ import {
   getRecordedTouchMarks,
   getRecordedViewCount,
   recordFilmTouchMark,
+  recordFilmTouchMarks,
   recordFilmViewCount,
 } from '../src/io/viewLedger';
 
@@ -98,7 +99,7 @@ describe('viewLedger', () => {
     expect(() => recordFilmTouchMark(1_700_000_000_000, 123, 0.5, 0.5, 2)).not.toThrow();
   });
 
-  it('触れた跡を記録・復元でき、座標クランプ・16件上限・既存閲覧回数との互換性を満たす', () => {
+  it('触れた跡を記録・復元でき、座標クランプ・120件上限・一括保存・既存閲覧回数との互換性を満たす', () => {
     const createdAt = 1_700_000_000_000;
     const seed = 0xabcdef01;
 
@@ -115,14 +116,25 @@ describe('viewLedger', () => {
     const ignored = recordFilmTouchMark(createdAt, seed, Number.NaN, 0.5, 5);
     expect(ignored).toEqual([{ x: 0, y: 1, atView: 4 }]);
 
-    // 64件を超えると古いものから押し出されて最新64件のみ保持される
-    for (let i = 1; i <= 70; i += 1) {
-      recordFilmTouchMark(createdAt, seed, i / 70, 0.5, 4 + i);
-    }
+    // 複数点の一括保存（不正要素はスキップ）
+    const batch = recordFilmTouchMarks(createdAt, seed, [
+      { x: 0.2, y: 0.3, atView: 5 },
+      { x: Number.NaN, y: 0.4, atView: 5 },
+      { x: 0.8, y: 0.9, atView: 6 },
+    ]);
+    expect(batch).toHaveLength(3);
+
+    // 120件を超えると古いものから押し出されて最新120件のみ保持される
+    const manyMarks = Array.from({ length: 130 }, (_, idx) => ({
+      x: idx / 130,
+      y: 0.5,
+      atView: 10 + idx,
+    }));
+    recordFilmTouchMarks(createdAt, seed, manyMarks);
     const stored = getRecordedTouchMarks(createdAt, seed);
-    expect(stored).toHaveLength(64);
-    expect(stored[0].atView).toBe(11);
-    expect(stored[63].atView).toBe(74);
+    expect(stored).toHaveLength(120);
+    expect(stored[0].atView).toBe(20);
+    expect(stored[119].atView).toBe(139);
   });
 
   it('localStorage の touches に不正な要素が混ざっていても安全にサニタイズして読み込む', () => {

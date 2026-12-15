@@ -13,6 +13,7 @@ import {
 } from '../core/filmFormat';
 import { convertImageFileToFilm } from '../core/imageConverter';
 import {
+  createWorkingFilmImage,
   decodeFilmImageToImageData,
   renderFilmToCanvas,
   type DecodedFilmImage,
@@ -29,7 +30,7 @@ import {
 import {
   getRecordedTouchMarks,
   getRecordedViewCount,
-  recordFilmTouchMark,
+  recordFilmTouchMarks,
   recordFilmViewCount,
   type TouchMark,
 } from '../io/viewLedger';
@@ -118,6 +119,19 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
 
   let currentSession: FilmSessionState | null = null;
   let isProcessing = false;
+  let activeTouchAnimationCancel: (() => void) | null = null;
+  let dragSession: {
+    pointerId: number;
+    session: FilmSessionState;
+    startX: number;
+    startY: number;
+    lastX: number;
+    lastY: number;
+    isDragging: boolean;
+    strokeMarks: TouchMark[];
+    workingImage: DecodedFilmImage;
+    lastPreviewTime: number;
+  } | null = null;
 
   rootElement.replaceChildren();
 
@@ -183,6 +197,146 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
   const clearError = (): void => {
     errorMessageEl.textContent = '';
     errorBanner.hidden = true;
+  };
+
+  const cancelTouchAnimation = (): void => {
+    if (activeTouchAnimationCancel) {
+      activeTouchAnimationCancel();
+      activeTouchAnimationCancel = null;
+    }
+  };
+
+  /**
+   * ポインター位置から Canvas 上の正規化座標（0.0〜1.0）を取得する。
+   */
+  const getNormalizedCanvasPoint = (event: PointerEvent): { x: number; y: number } => {
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x:
+        rect.width > 0
+          ? Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
+          : 0.5,
+      y:
+        rect.height > 0
+          ? Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height))
+          : 0.5,
+    };
+  };
+
+  /**
+   * 写真に触れた瞬間、体温がうつるようにじわっと滲んで定着するクロスフェード＋淡い光の波紋を再生する。
+   */
+  const animateTouchSettle = (
+    session: FilmSessionState,
+    touchX: number,
+    touchY: number
+  ): void => {
+    cancelTouchAnimation();
+
+    const width = canvas.width;
+    const height = canvas.height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx || width <= 0 || height <= 0) {
+      renderCurrentSession();
+      return;
+    }
+
+    // 変更前と変更後のオフスクリーン Canvas を用意
+    const beforeCanvas = document.createElement('canvas');
+    beforeCanvas.width = width;
+    beforeCanvas.height = height;
+    const beforeCtx = beforeCanvas.getContext('2d');
+    if (!beforeCtx) {
+      renderCurrentSession();
+      return;
+    }
+    beforeCtx.drawImage(canvas, 0, 0);
+
+    const afterCanvas = document.createElement('canvas');
+    afterCanvas.width = session.decoded.width;
+    afterCanvas.height = session.decoded.height;
+    const { header } = session.parsed;
+    const decayMetrics = calculateDecay(header.viewCount, header.createdAt);
+    renderFilmToCanvas(afterCanvas, session.decoded, {
+      decay: decayMetrics.decay,
+      seed: header.seed,
+      viewCount: header.viewCount,
+      touchMarks: session.touchMarks,
+    });
+
+    const durationMs = 620;
+    const startTime = performance.now();
+    const rippleCenterX = touchX * width;
+    const rippleCenterY = touchY * height;
+    const minRadius = Math.max(8, Math.min(width, height) * 0.015);
+    const maxRadius = Math.max(48, Math.min(width, height) * 0.11);
+
+    let cancelled = false;
+    let rafId = 0;
+
+    activeTouchAnimationCancel = (): void => {
+      cancelled = true;
+      if (rafId !== 0) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+
+    const tick = (now: number): void => {
+      if (cancelled || currentSession !== session) {
+        return;
+      }
+
+      const rawT = Math.min(1, Math.max(0, (now - startTime) / durationMs));
+      const eased = 1 - Math.pow(1 - rawT, 3);
+
+      ctx.save();
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.globalAlpha = 1;
+      ctx.drawImage(beforeCanvas, 0, 0, width, height);
+
+      ctx.globalAlpha = eased;
+      ctx.drawImage(afterCanvas, 0, 0, width, height);
+
+      // 触れた地点からふっと広がって消える淡い体温の光の波紋
+      const rippleAlpha = Math.sin(rawT * Math.PI) * 0.22;
+      if (rippleAlpha > 0.005) {
+        const radius = minRadius + (maxRadius - minRadius) * eased;
+        const gradient = ctx.createRadialGradient(
+          rippleCenterX,
+          rippleCenterY,
+          radius * 0.1,
+          rippleCenterX,
+          rippleCenterY,
+          radius
+        );
+        gradient.addColorStop(0, `rgba(255, 249, 238, ${rippleAlpha.toFixed(3)})`);
+        gradient.addColorStop(0.65, `rgba(255, 246, 230, ${(rippleAlpha * 0.45).toFixed(3)})`);
+        gradient.addColorStop(1, 'rgba(255, 246, 230, 0)');
+
+        ctx.globalCompositeOperation = 'screen';
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = gradient;
+        ctx.beginPath();
+        ctx.arc(rippleCenterX, rippleCenterY, radius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+
+      if (rawT >= 1) {
+        activeTouchAnimationCancel = null;
+        ctx.save();
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.globalAlpha = 1;
+        ctx.drawImage(afterCanvas, 0, 0, width, height);
+        ctx.restore();
+        return;
+      }
+
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
   };
 
   const setBusy = (busy: boolean): void => {
@@ -285,6 +439,8 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
         touchMarks: recordedTouches,
       };
 
+      cancelTouchAnimation();
+      dragSession = null;
       fileWriter.clear();
       currentSession = nextSession;
       renderCurrentSession();
@@ -329,6 +485,8 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
         converted.parsed.header.viewCount
       );
 
+      cancelTouchAnimation();
+      dragSession = null;
       fileWriter.clear();
       currentSession = {
         baseName: sanitizeBaseName(file.name),
@@ -461,37 +619,141 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
     });
   });
 
-  // 写真をクリック（触れる）と、閲覧回数（全体劣化）は進めず触れた場所だけを擦り切れさせる
-  canvas.addEventListener('click', (event: MouseEvent) => {
+  // 写真への「触れる（クリック）」「そっとなぞる（ドラッグ）」操作（全体劣化は進めない）
+  canvas.addEventListener('pointerdown', (event: PointerEvent) => {
     if (!currentSession || isProcessing) return;
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+
     clearError();
+    cancelTouchAnimation();
+
+    const point = getNormalizedCanvasPoint(event);
+    try {
+      canvas.setPointerCapture(event.pointerId);
+    } catch {
+      // テスト環境等で setPointerCapture が使えない場合は無視
+    }
+
+    dragSession = {
+      pointerId: event.pointerId,
+      session: currentSession,
+      startX: point.x,
+      startY: point.y,
+      lastX: point.x,
+      lastY: point.y,
+      isDragging: false,
+      strokeMarks: [],
+      workingImage: createWorkingFilmImage(currentSession.decoded, 720),
+      lastPreviewTime: 0,
+    };
+  });
+
+  canvas.addEventListener('pointermove', (event: PointerEvent) => {
+    if (!dragSession || !currentSession) return;
+    if (dragSession.session !== currentSession || event.pointerId !== dragSession.pointerId) {
+      return;
+    }
+
+    const point = getNormalizedCanvasPoint(event);
+    const { header } = currentSession.parsed;
+    const distFromLast = Math.hypot(point.x - dragSession.lastX, point.y - dragSession.lastY);
+
+    if (!dragSession.isDragging) {
+      const distFromStart = Math.hypot(point.x - dragSession.startX, point.y - dragSession.startY);
+      if (distFromStart < 0.032) {
+        return;
+      }
+      dragSession.isDragging = true;
+      dragSession.strokeMarks.push({
+        x: dragSession.startX,
+        y: dragSession.startY,
+        atView: header.viewCount,
+      });
+    } else if (distFromLast < 0.032) {
+      return;
+    }
+
+    if (dragSession.strokeMarks.length < 40) {
+      dragSession.strokeMarks.push({
+        x: point.x,
+        y: point.y,
+        atView: header.viewCount,
+      });
+      dragSession.lastX = point.x;
+      dragSession.lastY = point.y;
+    }
+
+    const now = performance.now();
+    if (now - dragSession.lastPreviewTime >= 45) {
+      dragSession.lastPreviewTime = now;
+      const decayMetrics = calculateDecay(header.viewCount, header.createdAt);
+      renderFilmToCanvas(canvas, dragSession.workingImage, {
+        decay: decayMetrics.decay,
+        seed: header.seed,
+        viewCount: header.viewCount,
+        touchMarks: [...currentSession.touchMarks, ...dragSession.strokeMarks],
+      });
+    }
+  });
+
+  const finishPointerInteraction = (event: PointerEvent, cancelled: boolean): void => {
+    if (!dragSession) return;
+    if (event.pointerId !== dragSession.pointerId) return;
+
+    const activeDrag = dragSession;
+    dragSession = null;
+
+    try {
+      if (canvas.hasPointerCapture(event.pointerId)) {
+        canvas.releasePointerCapture(event.pointerId);
+      }
+    } catch {
+      // ポインターキャプチャ解放不可時は無視
+    }
+
+    if (!currentSession || activeDrag.session !== currentSession) {
+      return;
+    }
+
+    if (cancelled) {
+      renderCurrentSession();
+      return;
+    }
 
     try {
       const targetSession = currentSession;
       const { header } = targetSession.parsed;
-      const rect = canvas.getBoundingClientRect();
-      const normX =
-        rect.width > 0
-          ? Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
-          : 0.5;
-      const normY =
-        rect.height > 0
-          ? Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height))
-          : 0.5;
 
-      const nextTouchMarks = recordFilmTouchMark(
-        header.createdAt,
-        header.seed,
-        normX,
-        normY,
-        header.viewCount
-      );
-      targetSession.touchMarks = nextTouchMarks;
-
-      renderCurrentSession();
+      if (activeDrag.isDragging && activeDrag.strokeMarks.length > 0) {
+        const nextTouchMarks = recordFilmTouchMarks(
+          header.createdAt,
+          header.seed,
+          activeDrag.strokeMarks
+        );
+        targetSession.touchMarks = nextTouchMarks;
+        renderCurrentSession();
+      } else {
+        const nextTouchMarks = recordFilmTouchMarks(header.createdAt, header.seed, [
+          {
+            x: activeDrag.startX,
+            y: activeDrag.startY,
+            atView: header.viewCount,
+          },
+        ]);
+        targetSession.touchMarks = nextTouchMarks;
+        animateTouchSettle(targetSession, activeDrag.startX, activeDrag.startY);
+      }
     } catch (error: unknown) {
       showError(extractErrorMessage(error));
     }
+  };
+
+  canvas.addEventListener('pointerup', (event: PointerEvent) => {
+    finishPointerInteraction(event, false);
+  });
+
+  canvas.addEventListener('pointercancel', (event: PointerEvent) => {
+    finishPointerInteraction(event, true);
   });
 
   // launchQueue 等で起動直後の上書きが拒否されていた場合、画面操作時に静かに再試行する

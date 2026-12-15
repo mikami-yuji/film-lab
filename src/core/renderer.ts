@@ -18,21 +18,24 @@ export interface RenderOptions {
   decay: number;
   /** 決定性シード */
   seed: number;
-  /** 現在の閲覧回数（触れた跡の広がり計算に使用） */
+  /** 現在の閲覧回数（触れた跡の時間進行計算に使用） */
   viewCount?: number;
-  /** 写真に触れた（クリックした）位置の記録一覧 */
+  /** 写真に触れた（クリック・なぞりした）位置の記録一覧 */
   touchMarks?: ReadonlyArray<TouchMark>;
+  /** 局所ピントぼけ用の事前ぼかし済み RGBA ピクセル配列 */
+  softSourcePixels?: Uint8ClampedArray;
 }
 
-/** 事前計算された「触れた跡」の楕円パラメータ */
+/** バウンディングボックス最適化済みの「触れた跡」パラメータ */
 interface PreparedTouchMark {
   x: number;
   y: number;
-  invRx: number;
-  invRy: number;
-  cosA: number;
-  sinA: number;
-  wearStrength: number;
+  baseRadius: number;
+  timeAdvance: number;
+  minNx: number;
+  maxNx: number;
+  minNy: number;
+  maxNy: number;
 }
 
 /** 元写真の明るい領域から抽出された光の玉ボケ */
@@ -48,8 +51,8 @@ interface BokehOrbSpec {
 /** 記憶が薄れた先に到達する淡い乳白色の光 */
 const MEMORY_LIGHT_RGB: readonly [number, number, number] = [244, 241, 235];
 
-/** 指で触れた場所が擦れて白く曇る色 */
-const TOUCH_WEAR_RGB: readonly [number, number, number] = [247, 244, 238];
+/** 和紙滲みノイズの格子サイズ */
+const WASHI_GRID_SIZE = 24;
 
 /**
  * 劣化係数を 0.0〜1.0 に安全にクランプする。
@@ -66,6 +69,50 @@ function clampDecay(decay: number): number {
  */
 function clampRange(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
+}
+
+/**
+ * 決定的な 2D 和紙滲みノイズ格子を生成する。
+ */
+function createWashiNoiseGrid(seed: number, gridW: number, gridH: number): Float32Array {
+  const prng = createPrng((seed ^ 0x4f7a31b9) >>> 0);
+  const grid = new Float32Array(gridW * gridH);
+  for (let i = 0; i < grid.length; i += 1) {
+    grid[i] = prng();
+  }
+  return grid;
+}
+
+/**
+ * 2D 和紙滲みノイズ格子をバイリニア＋スムーズステップ補間でサンプリングする。
+ */
+function sampleWashiNoise(
+  grid: Float32Array,
+  gridW: number,
+  gridH: number,
+  nx: number,
+  ny: number,
+): number {
+  const fx = clampRange(nx, 0, 1) * (gridW - 1);
+  const fy = clampRange(ny, 0, 1) * (gridH - 1);
+  const x0 = Math.floor(fx);
+  const y0 = Math.floor(fy);
+  const x1 = Math.min(gridW - 1, x0 + 1);
+  const y1 = Math.min(gridH - 1, y0 + 1);
+
+  const tx = fx - x0;
+  const ty = fy - y0;
+  const sx = tx * tx * (3 - 2 * tx);
+  const sy = ty * ty * (3 - 2 * ty);
+
+  const v00 = grid[y0 * gridW + x0];
+  const v10 = grid[y0 * gridW + x1];
+  const v01 = grid[y1 * gridW + x0];
+  const v11 = grid[y1 * gridW + x1];
+
+  const top = v00 + (v10 - v00) * sx;
+  const bottom = v01 + (v11 - v01) * sx;
+  return top + (bottom - top) * sy;
 }
 
 /**
@@ -131,20 +178,63 @@ export async function decodeFilmImageToImageData(
 }
 
 /**
- * 触れた跡（TouchMark）一覧から、各ピクセルで高速に判定できる楕円パラメータを事前計算する。
+ * ドラッグ操作中のリアルタイム描画を軽快にするため、長辺が maxLongEdge を超える画像を
+ * 一時的に縮小した作業用 DecodedFilmImage を返す。すでに maxLongEdge 以下ならそのまま返す。
+ */
+export function createWorkingFilmImage(
+  decoded: DecodedFilmImage,
+  maxLongEdge: number = 720,
+): DecodedFilmImage {
+  const longEdge = Math.max(decoded.width, decoded.height);
+  if (longEdge <= maxLongEdge || typeof document === 'undefined') {
+    return decoded;
+  }
+
+  const scale = maxLongEdge / longEdge;
+  const targetWidth = Math.max(2, Math.round(decoded.width * scale));
+  const targetHeight = Math.max(2, Math.round(decoded.height * scale));
+
+  const srcCanvas = document.createElement('canvas');
+  srcCanvas.width = decoded.width;
+  srcCanvas.height = decoded.height;
+  const srcCtx = srcCanvas.getContext('2d');
+
+  const dstCanvas = document.createElement('canvas');
+  dstCanvas.width = targetWidth;
+  dstCanvas.height = targetHeight;
+  const dstCtx = dstCanvas.getContext('2d');
+
+  if (!srcCtx || !dstCtx) {
+    return decoded;
+  }
+
+  srcCtx.putImageData(decoded.imageData, 0, 0);
+  dstCtx.imageSmoothingEnabled = true;
+  dstCtx.imageSmoothingQuality = 'high';
+  dstCtx.drawImage(srcCanvas, 0, 0, targetWidth, targetHeight);
+
+  return {
+    imageData: dstCtx.getImageData(0, 0, targetWidth, targetHeight),
+    width: targetWidth,
+    height: targetHeight,
+  };
+}
+
+/**
+ * 触れた跡（TouchMark）一覧から、空間カリング用バウンディングボックスと
+ * 局所時間進行パラメータを事前計算する。
  */
 function prepareTouchMarks(
   touchMarks: ReadonlyArray<TouchMark> | undefined,
   currentView: number,
-  decay: number,
-  seed: number,
+  aspect: number,
 ): PreparedTouchMark[] {
   if (!touchMarks || touchMarks.length === 0) {
     return [];
   }
 
-  const prng = createPrng((seed ^ 0x6c8e9cf5) >>> 0);
   const prepared: PreparedTouchMark[] = [];
+  const safeAspect = Math.max(0.1, aspect);
 
   for (const mark of touchMarks) {
     if (!Number.isFinite(mark.x) || !Number.isFinite(mark.y)) {
@@ -152,19 +242,24 @@ function prepareTouchMarks(
     }
     const safeAtView = Number.isFinite(mark.atView) ? Math.max(0, mark.atView) : 0;
     const age = Math.max(0, currentView - safeAtView);
-    const rx = 0.055 + Math.min(9, age) * 0.016;
-    const ry = rx * 0.78;
-    const angle = (prng() - 0.5) * 1.2;
-    const wearStrength = Math.min(0.86, 0.24 + age * 0.085 + decay * 0.18);
+    const baseRadius = 0.052 + Math.min(8, age) * 0.014;
+    const timeAdvance = Math.min(0.45, 0.20 + age * 0.045);
+
+    // 和紙ノイズ係数 (0.72 + 0.56 * 1.0 = 1.28) に余裕を持たせた 1.32 倍でカリング領域を確定
+    const maxRadius = baseRadius * 1.32;
+    const maxRx = maxRadius / safeAspect;
+    const clampedX = clampRange(mark.x, 0, 1);
+    const clampedY = clampRange(mark.y, 0, 1);
 
     prepared.push({
-      x: clampRange(mark.x, 0, 1),
-      y: clampRange(mark.y, 0, 1),
-      invRx: 1 / rx,
-      invRy: 1 / ry,
-      cosA: Math.cos(angle),
-      sinA: Math.sin(angle),
-      wearStrength,
+      x: clampedX,
+      y: clampedY,
+      baseRadius,
+      timeAdvance,
+      minNx: clampedX - maxRx,
+      maxNx: clampedX + maxRx,
+      minNy: clampedY - maxRadius,
+      maxNy: clampedY + maxRadius,
     });
   }
 
@@ -176,17 +271,15 @@ function prepareTouchMarks(
  * 元配列 `sourcePixels` は一切変更せず、新しい `Uint8ClampedArray` を返す。
  *
  * アルゴリズム構成:
- * - `decay === 0`（1回目）: 元写真と完全に同一のピクセル配列を返す（一切補正しない）。
- * - `decay > 0`（2〜10回目）:
- *   1. 色から先に忘れる: 序盤から彩度を抜き、中盤にわずかなセピアの余韻を経てモノクロへ移行。
- *   2. 光に溶ける: 柔らかなハイキー化を経て、10回目（decay = 1.0）で淡い乳白色へ完全に溶ける。
- *   3. 触れた場所から擦り切れる: クリック位置に指の跡のような淡い曇り・擦れを乗せる。
- *   4. ごく繊細な印画紙粒子: 32bit 安全 LCG（nextUint32）で極微粒子を加える。
+ * - `baseDecay === 0` かつ触れた跡がない場合: 元写真と完全に同一のピクセル配列を返す。
+ * - 触れた跡がある場合: 和紙に水が滲むような 2D ノイズ境界の内側だけ局所的に時間（`touchAdvance`）が進み、
+ *   周囲より一足先に色抜け・ピントの甘さ（`softSourcePixels` ブレンド）・淡い光への溶け込みが進行する。
+ *   触れていない領域は `localDecay = baseDecay` のまま一切影響を受けない。
  *
- * @param sourcePixels 未加工の RGBA ピクセル配列
+ * @param sourcePixels 基準の RGBA ピクセル配列
  * @param width 画像の幅（px）
  * @param height 画像の高さ（px）
- * @param options 描画オプション（`decay`, `seed`, `viewCount`, `touchMarks`）
+ * @param options 描画オプション
  * @returns エフェクト適用後の新しい `Uint8ClampedArray`
  */
 export function applyFilmPixelEffects(
@@ -199,51 +292,39 @@ export function applyFilmPixelEffects(
     throw new Error('画像の幅と高さは 0 以上の有限数である必要があります。');
   }
 
-  const decay = clampDecay(options.decay);
+  const baseDecay = clampDecay(options.decay);
+  const safeWidth = Math.max(1, Math.floor(width));
+  const safeHeight = Math.max(1, Math.floor(height));
+  const aspect = safeWidth / safeHeight;
+
   const currentView =
     options.viewCount !== undefined && Number.isFinite(options.viewCount)
       ? Math.max(1, Math.floor(options.viewCount))
-      : Math.round(1 + decay * 9);
-  const preparedMarks = prepareTouchMarks(
-    options.touchMarks,
-    currentView,
-    decay,
-    options.seed,
-  );
+      : Math.round(1 + baseDecay * 9);
+  const preparedMarks = prepareTouchMarks(options.touchMarks, currentView, aspect);
   const hasMarks = preparedMarks.length > 0;
 
-  if (decay === 0 && !hasMarks) {
-    // 1回目かつ触れた跡がない場合は元写真そのままを返す
+  if (baseDecay === 0 && !hasMarks) {
     return new Uint8ClampedArray(sourcePixels);
   }
 
   const output = new Uint8ClampedArray(sourcePixels.length);
-  const safeWidth = Math.max(1, Math.floor(width));
-  const safeHeight = Math.max(1, Math.floor(height));
   const pixelCount = Math.min(Math.floor(sourcePixels.length / 4), safeWidth * safeHeight);
 
-  // 1. 色から先に忘れる（序盤で彩度が抜け、中盤にほんのり温かいセピアの余韻）
-  const desaturate = Math.min(1, Math.pow(decay, 0.72) * 1.18);
-  const sepiaPhase = clampRange((decay - 0.08) / 0.72, 0, 1);
-  const sepiaWeight = Math.sin(sepiaPhase * Math.PI) * 0.55;
-  const sepiaShiftR = sepiaWeight * 7;
-  const sepiaShiftG = sepiaWeight * 2;
-  const sepiaShiftB = sepiaWeight * -6;
+  const softPixels =
+    hasMarks &&
+    options.softSourcePixels &&
+    options.softSourcePixels.length >= pixelCount * 4
+      ? options.softSourcePixels
+      : null;
 
-  // 2. 柔らかなハイキー化と淡い光（MEMORY_LIGHT_RGB）への溶解
-  const softLift = Math.pow(decay, 1.25) * 0.24;
-  const lightDissolve = decay >= 1 ? 1 : Math.pow(decay, 1.55) * 0.94;
-  const survival = 1 - lightDissolve;
-
-  // 3. 触れた場所の擦れパラメータ準備（上段で準備済みの preparedMarks / hasMarks を利用）
-  const aspect = safeWidth / safeHeight;
-
-  // 4. ごく繊細な印画紙の微粒子（主張しすぎない振幅）
-  const grainAmplitude = decay * 6.5;
-  let rngState = options.seed >>> 0;
+  const washiGrid = hasMarks
+    ? createWashiNoiseGrid(options.seed, WASHI_GRID_SIZE, WASHI_GRID_SIZE)
+    : null;
 
   const invW = safeWidth > 1 ? 1 / (safeWidth - 1) : 0;
   const invH = safeHeight > 1 ? 1 / (safeHeight - 1) : 0;
+  let rngState = options.seed >>> 0;
 
   for (let i = 0; i < pixelCount; i += 1) {
     const offset = i * 4;
@@ -251,61 +332,89 @@ export function applyFilmPixelEffects(
     let g = sourcePixels[offset + 1];
     let b = sourcePixels[offset + 2];
 
-    // 彩度低下
-    const luma = 0.299 * r + 0.587 * g + 0.114 * b;
-    r = r + (luma - r) * desaturate + sepiaShiftR;
-    g = g + (luma - g) * desaturate + sepiaShiftG;
-    b = b + (luma - b) * desaturate + sepiaShiftB;
-
-    // 柔らかなハイキー持ち上げ
-    r = r + (238 - r) * softLift;
-    g = g + (235 - g) * softLift;
-    b = b + (229 - b) * softLift;
-
-    // 淡い乳白色の光へ溶かす（decay = 1.0 で survival = 0）
-    r = r * survival + MEMORY_LIGHT_RGB[0] * lightDissolve;
-    g = g * survival + MEMORY_LIGHT_RGB[1] * lightDissolve;
-    b = b * survival + MEMORY_LIGHT_RGB[2] * lightDissolve;
-
-    // 触れた場所から擦り切れる（淡い白曇りブレンド）
-    if (hasMarks) {
+    // 1. 触れた場所だけの局所的な時間進行（和紙のような不規則な滲み境界）
+    let touchAdvance = 0;
+    if (hasMarks && washiGrid) {
       const px = i % safeWidth;
       const py = Math.floor(i / safeWidth);
       const nx = px * invW;
       const ny = py * invH;
-      let totalWear = 0;
 
+      let washiSampled = -1;
       for (let m = 0; m < preparedMarks.length; m += 1) {
         const mark = preparedMarks[m];
+        if (nx < mark.minNx || nx > mark.maxNx || ny < mark.minNy || ny > mark.maxNy) {
+          continue;
+        }
+        if (washiSampled < 0) {
+          washiSampled = sampleWashiNoise(
+            washiGrid,
+            WASHI_GRID_SIZE,
+            WASHI_GRID_SIZE,
+            nx,
+            ny,
+          );
+        }
+
+        const effectiveRadius = mark.baseRadius * (0.72 + 0.56 * washiSampled);
         const dx = (nx - mark.x) * aspect;
         const dy = ny - mark.y;
-        const rx = (dx * mark.cosA + dy * mark.sinA) * mark.invRx;
-        const ry = (-dx * mark.sinA + dy * mark.cosA) * mark.invRy;
-        const dSq = rx * rx + ry * ry;
-        if (dSq < 1) {
-          const factor = 1 - dSq;
-          const w = factor * factor * mark.wearStrength;
-          totalWear = 1 - (1 - totalWear) * (1 - w);
+        const distSq = dx * dx + dy * dy;
+        const radSq = effectiveRadius * effectiveRadius;
+        if (distSq < radSq) {
+          const ratioSq = distSq / radSq;
+          const factor = 1 - ratioSq;
+          const w = factor * factor;
+          touchAdvance = Math.min(1, 1 - (1 - touchAdvance) * (1 - w * mark.timeAdvance));
         }
-      }
-
-      if (totalWear > 0) {
-        // 触れた場所だけは色もわずかに抜けながら白く曇って擦り切れる
-        const wearDesat = Math.min(0.65, totalWear * 0.7);
-        const wearLuma = 0.299 * r + 0.587 * g + 0.114 * b;
-        r = r + (wearLuma - r) * wearDesat;
-        g = g + (wearLuma - g) * wearDesat;
-        b = b + (wearLuma - b) * wearDesat;
-
-        const clampedWear = Math.min(0.92, totalWear);
-        r = r * (1 - clampedWear) + TOUCH_WEAR_RGB[0] * clampedWear;
-        g = g * (1 - clampedWear) + TOUCH_WEAR_RGB[1] * clampedWear;
-        b = b * (1 - clampedWear) + TOUCH_WEAR_RGB[2] * clampedWear;
       }
     }
 
-    // 32bit 安全 LCG による繊細な印画紙粒子
+    const localDecay = Math.min(1, baseDecay + touchAdvance);
+
+    // 32bit 安全 LCG は常に決定的に進行させる
     rngState = nextUint32(rngState);
+
+    if (localDecay === 0) {
+      output[offset] = r;
+      output[offset + 1] = g;
+      output[offset + 2] = b;
+      output[offset + 3] = sourcePixels[offset + 3];
+      continue;
+    }
+
+    // 2. 触れた場所だけ局所的にピントを甘くする（softSourcePixels との滑らかなブレンド）
+    if (touchAdvance > 0 && softPixels) {
+      const blurMix = Math.min(1, Math.pow(touchAdvance, 0.9) * 0.95);
+      r = r * (1 - blurMix) + softPixels[offset] * blurMix;
+      g = g * (1 - blurMix) + softPixels[offset + 1] * blurMix;
+      b = b * (1 - blurMix) + softPixels[offset + 2] * blurMix;
+    }
+
+    // 3. 色から先に忘れる（localDecay に応じた彩度低下＋中盤のほのかなセピア余韻）
+    const desaturate = Math.min(1, Math.pow(localDecay, 0.72) * 1.18);
+    const sepiaPhase = clampRange((localDecay - 0.08) / 0.72, 0, 1);
+    const sepiaWeight = Math.sin(sepiaPhase * Math.PI) * 0.55;
+
+    const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+    r = r + (luma - r) * desaturate + sepiaWeight * 7;
+    g = g + (luma - g) * desaturate + sepiaWeight * 2;
+    b = b + (luma - b) * desaturate - sepiaWeight * 6;
+
+    // 4. 柔らかなハイキー化と淡い乳白色の光（MEMORY_LIGHT_RGB）への溶解
+    const softLift = Math.pow(localDecay, 1.25) * 0.24;
+    r = r + (238 - r) * softLift;
+    g = g + (235 - g) * softLift;
+    b = b + (229 - b) * softLift;
+
+    const lightDissolve = localDecay >= 1 ? 1 : Math.pow(localDecay, 1.55) * 0.94;
+    const survival = 1 - lightDissolve;
+    r = r * survival + MEMORY_LIGHT_RGB[0] * lightDissolve;
+    g = g * survival + MEMORY_LIGHT_RGB[1] * lightDissolve;
+    b = b * survival + MEMORY_LIGHT_RGB[2] * lightDissolve;
+
+    // 5. ごく繊細な印画紙の微粒子
+    const grainAmplitude = localDecay * 6.5;
     const upperNorm = (rngState >>> 16) / 65535;
     const lowerNorm = (rngState & 0xffff) / 65535;
     const grain = (upperNorm + lowerNorm - 1) * grainAmplitude;
@@ -354,7 +463,6 @@ function createOpticalSoftPixels(
   workCtx.putImageData(decoded.imageData, 0, 0);
 
   if (scale < 0.25) {
-    // 強いボケ時は中間サイズを経由して2段階縮小・2段階拡大し、滑らかなぼかしを得る
     const midScale = Math.sqrt(scale);
     const midW = Math.max(3, Math.round(decoded.width * midScale));
     const midH = Math.max(3, Math.round(decoded.height * midScale));
@@ -428,7 +536,6 @@ function extractBokehOrbs(decoded: DecodedFilmImage, seed: number): BokehOrbSpec
   const pixels = decoded.imageData.data;
   const { width, height } = decoded;
 
-  // 間引きサンプリングで高速に各グリッドの明るさと色味を集計
   const stepX = Math.max(1, Math.floor(width / 160));
   const stepY = Math.max(1, Math.floor(height / 120));
 
@@ -463,7 +570,6 @@ function extractBokehOrbs(decoded: DecodedFilmImage, seed: number): BokehOrbSpec
       const avgR = sumR[idx] / cnt;
       const avgG = sumG[idx] / cnt;
       const avgB = sumB[idx] / cnt;
-      // 白〜シャンパンゴールド／淡いパステル色に寄せて上品な玉ボケ色を作る
       const orbR = Math.round(avgR * 0.28 + 255 * 0.72);
       const orbG = Math.round(avgG * 0.28 + 250 * 0.72);
       const orbB = Math.round(avgB * 0.28 + 238 * 0.72);
@@ -554,7 +660,7 @@ function drawBokehOrbs(
 
 /**
  * キャッシュされた未加工 `ImageData` を基準に、
- * 「1回目無劣化 → 色が抜ける → ピントが甘くなる → 触れた場所が擦れる → 光の玉ボケが残る」
+ * 「1回目無劣化 → 色が抜ける → ピントが甘くなる → 触れた場所が和紙のように滲みながら先に進む → 光の玉ボケが残る」
  * 記憶の薄れ表現を Canvas へ描画する。
  *
  * @param canvas 描画先 HTMLCanvasElement
@@ -593,12 +699,21 @@ export function renderFilmToCanvas(
     return;
   }
 
-  const softPixels = createOpticalSoftPixels(decoded, decay);
+  const basePixels = createOpticalSoftPixels(decoded, decay);
+  const softTouchPixels = hasTouchMarks
+    ? decay >= 0.72
+      ? basePixels
+      : createOpticalSoftPixels(decoded, Math.max(decay, 0.72))
+    : undefined;
+
   const processedPixels = applyFilmPixelEffects(
-    softPixels,
+    basePixels,
     decoded.width,
     decoded.height,
-    options,
+    {
+      ...options,
+      softSourcePixels: softTouchPixels,
+    },
   );
 
   const outputImageData = context.createImageData(decoded.width, decoded.height);
