@@ -1,18 +1,30 @@
 /**
- * ブラウザの localStorage を利用したフィルム固有閲覧回数台帳。
+ * ブラウザの localStorage を利用したフィルム固有閲覧回数・触れた跡の台帳。
  * OS の制約（ダブルクリック起動直後の権限拒否や、D&D・フォールバック環境）で
- * 元ファイルへの上書きができない場合でも、同じフィルムを開き直した回数を確実に引き継ぐ。
+ * 元ファイルへの上書きができない場合でも、閲覧回数とクリックして触れた位置を確実に引き継ぐ。
  */
 
 import { MAX_UINT32 } from '../core/filmFormat';
 
 const LEDGER_STORAGE_KEY = 'film-lab:view-ledger:v1';
 const MAX_LEDGER_ENTRIES = 500;
+const MAX_TOUCH_MARKS_PER_FILM = 16;
+
+/** 写真に触れた（クリックした）位置と回数の記録 */
+export interface TouchMark {
+  /** 正規化 X 座標（0.0〜1.0） */
+  x: number;
+  /** 正規化 Y 座標（0.0〜1.0） */
+  y: number;
+  /** 触れた時点の閲覧回数（0 以上の整数） */
+  atView: number;
+}
 
 /** 台帳内の個別フィルム記録 */
 interface LedgerEntry {
   count: number;
   updatedAt: number;
+  touches?: TouchMark[];
 }
 
 /** 台帳全体のマップ */
@@ -29,6 +41,44 @@ export function buildFilmFingerprint(createdAt: number, seed: number): string {
   const safeCreatedAt = Number.isFinite(createdAt) ? Math.max(0, Math.floor(createdAt)) : 0;
   const safeSeed = Number.isFinite(seed) ? seed >>> 0 : 0;
   return `${safeCreatedAt}:${safeSeed}`;
+}
+
+/**
+ * 未知入力から TouchMark 配列を安全にバリデーション・サニタイズする。
+ */
+function sanitizeTouchMarks(rawTouches: unknown): TouchMark[] {
+  if (!Array.isArray(rawTouches)) {
+    return [];
+  }
+
+  const sanitized: TouchMark[] = [];
+  for (const item of rawTouches) {
+    if (!item || typeof item !== 'object') {
+      continue;
+    }
+    const candidate = item as Partial<TouchMark>;
+    if (
+      typeof candidate.x !== 'number' ||
+      !Number.isFinite(candidate.x) ||
+      typeof candidate.y !== 'number' ||
+      !Number.isFinite(candidate.y) ||
+      typeof candidate.atView !== 'number' ||
+      !Number.isFinite(candidate.atView)
+    ) {
+      continue;
+    }
+
+    sanitized.push({
+      x: Math.min(1, Math.max(0, candidate.x)),
+      y: Math.min(1, Math.max(0, candidate.y)),
+      atView: Math.min(MAX_UINT32, Math.max(0, Math.floor(candidate.atView))),
+    });
+  }
+
+  if (sanitized.length > MAX_TOUCH_MARKS_PER_FILM) {
+    return sanitized.slice(sanitized.length - MAX_TOUCH_MARKS_PER_FILM);
+  }
+  return sanitized;
 }
 
 /**
@@ -60,12 +110,14 @@ function loadLedgerMap(): LedgerMap {
         Number.isFinite(entry.count) &&
         entry.count >= 0
       ) {
+        const safeTouches = sanitizeTouchMarks(entry.touches);
         sanitized[key] = {
           count: Math.min(MAX_UINT32, Math.floor(entry.count)),
           updatedAt:
             typeof entry.updatedAt === 'number' && Number.isFinite(entry.updatedAt)
               ? entry.updatedAt
               : 0,
+          ...(safeTouches.length > 0 ? { touches: safeTouches } : {}),
         };
       }
     }
@@ -119,6 +171,7 @@ export function getRecordedViewCount(createdAt: number, seed: number): number {
 /**
  * 指定フィルムの閲覧回数を台帳へ記録する。
  * 既存記録より小さい値が渡された場合は減算せず、大きい方の値を保持する。
+ * 既存の触れた跡配列もそのまま引き継いで保存する。
  *
  * @param createdAt 作成日時（ms）
  * @param seed シード値
@@ -135,14 +188,91 @@ export function recordFilmViewCount(
     : 0;
   const key = buildFilmFingerprint(createdAt, seed);
   const map = loadLedgerMap();
-  const existing = map[key]?.count ?? 0;
+  const existingEntry = map[key];
+  const existing = existingEntry?.count ?? 0;
   const resolved = Math.min(MAX_UINT32, Math.max(existing, safeCount));
 
   map[key] = {
     count: resolved,
     updatedAt: Date.now(),
+    ...(existingEntry?.touches && existingEntry.touches.length > 0
+      ? { touches: existingEntry.touches }
+      : {}),
   };
   saveLedgerMap(map);
 
   return resolved;
+}
+
+/**
+ * 指定フィルムに記録されている「触れた跡」一覧のコピーを取得する。
+ * 未記録・非対応環境・データ破損時は空配列を返す。
+ *
+ * @param createdAt 作成日時（ms）
+ * @param seed シード値
+ * @returns TouchMark の配列コピー
+ */
+export function getRecordedTouchMarks(createdAt: number, seed: number): TouchMark[] {
+  const key = buildFilmFingerprint(createdAt, seed);
+  const map = loadLedgerMap();
+  const touches = map[key]?.touches;
+  if (!touches || touches.length === 0) {
+    return [];
+  }
+  return touches.map((mark) => ({ ...mark }));
+}
+
+/**
+ * 指定フィルムに新しい「触れた跡」を追加記録する（1枚あたり最大 16 個、古いものから押し出し）。
+ * 非有限座標が渡された場合は既存の跡を変更せずそのまま返す。
+ *
+ * @param createdAt 作成日時（ms）
+ * @param seed シード値
+ * @param x 正規化 X 座標（0.0〜1.0 にクランプ）
+ * @param y 正規化 Y 座標（0.0〜1.0 にクランプ）
+ * @param atView 触れた時点の閲覧回数
+ * @returns 更新後の TouchMark 配列コピー
+ */
+export function recordFilmTouchMark(
+  createdAt: number,
+  seed: number,
+  x: number,
+  y: number,
+  atView: number
+): TouchMark[] {
+  const key = buildFilmFingerprint(createdAt, seed);
+  const map = loadLedgerMap();
+  const existingEntry = map[key];
+  const currentTouches = existingEntry?.touches ? existingEntry.touches.map((m) => ({ ...m })) : [];
+
+  if (!Number.isFinite(x) || !Number.isFinite(y)) {
+    return currentTouches;
+  }
+
+  const safeAtView = Number.isFinite(atView)
+    ? Math.min(MAX_UINT32, Math.max(0, Math.floor(atView)))
+    : 0;
+
+  const nextTouches: TouchMark[] = [
+    ...currentTouches,
+    {
+      x: Math.min(1, Math.max(0, x)),
+      y: Math.min(1, Math.max(0, y)),
+      atView: safeAtView,
+    },
+  ];
+
+  const trimmedTouches =
+    nextTouches.length > MAX_TOUCH_MARKS_PER_FILM
+      ? nextTouches.slice(nextTouches.length - MAX_TOUCH_MARKS_PER_FILM)
+      : nextTouches;
+
+  map[key] = {
+    count: existingEntry?.count ?? safeAtView,
+    updatedAt: Date.now(),
+    touches: trimmedTouches,
+  };
+  saveLedgerMap(map);
+
+  return trimmedTouches.map((mark) => ({ ...mark }));
 }

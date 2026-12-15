@@ -4,7 +4,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   buildFilmFingerprint,
+  getRecordedTouchMarks,
   getRecordedViewCount,
+  recordFilmTouchMark,
   recordFilmViewCount,
 } from '../src/io/viewLedger';
 
@@ -92,5 +94,62 @@ describe('viewLedger', () => {
     expect(() => getRecordedViewCount(1_700_000_000_000, 123)).not.toThrow();
     expect(getRecordedViewCount(1_700_000_000_000, 123)).toBe(0);
     expect(() => recordFilmViewCount(1_700_000_000_000, 123, 5)).not.toThrow();
+    expect(getRecordedTouchMarks(1_700_000_000_000, 123)).toEqual([]);
+    expect(() => recordFilmTouchMark(1_700_000_000_000, 123, 0.5, 0.5, 2)).not.toThrow();
+  });
+
+  it('触れた跡を記録・復元でき、座標クランプ・16件上限・既存閲覧回数との互換性を満たす', () => {
+    const createdAt = 1_700_000_000_000;
+    const seed = 0xabcdef01;
+
+    // 既存の閲覧回数データが先に記録されていても壊さない
+    recordFilmViewCount(createdAt, seed, 3);
+    expect(getRecordedTouchMarks(createdAt, seed)).toEqual([]);
+
+    // 範囲外座標のクランプ
+    const first = recordFilmTouchMark(createdAt, seed, -0.5, 1.8, 4);
+    expect(first).toEqual([{ x: 0, y: 1, atView: 4 }]);
+    expect(getRecordedViewCount(createdAt, seed)).toBe(3);
+
+    // 非有限座標は追記されず既存配列を返す
+    const ignored = recordFilmTouchMark(createdAt, seed, Number.NaN, 0.5, 5);
+    expect(ignored).toEqual([{ x: 0, y: 1, atView: 4 }]);
+
+    // 16件を超えると古いものから押し出されて最新16件のみ保持される
+    for (let i = 1; i <= 20; i += 1) {
+      recordFilmTouchMark(createdAt, seed, i / 20, 0.5, 4 + i);
+    }
+    const stored = getRecordedTouchMarks(createdAt, seed);
+    expect(stored).toHaveLength(16);
+    expect(stored[0].atView).toBe(9);
+    expect(stored[15].atView).toBe(24);
+  });
+
+  it('localStorage の touches に不正な要素が混ざっていても安全にサニタイズして読み込む', () => {
+    const createdAt = 1_700_000_000_000;
+    const seed = 777;
+    const key = buildFilmFingerprint(createdAt, seed);
+
+    globalThis.localStorage.setItem(
+      'film-lab:view-ledger:v1',
+      JSON.stringify({
+        [key]: {
+          count: 5,
+          updatedAt: 1000,
+          touches: [
+            { x: 0.25, y: 0.75, atView: 2 },
+            { x: 'invalid', y: 0.5, atView: 3 },
+            null,
+            { x: 2.0, y: -1.0, atView: 4 },
+          ],
+        },
+      })
+    );
+
+    expect(getRecordedViewCount(createdAt, seed)).toBe(5);
+    expect(getRecordedTouchMarks(createdAt, seed)).toEqual([
+      { x: 0.25, y: 0.75, atView: 2 },
+      { x: 1, y: 0, atView: 4 },
+    ]);
   });
 });

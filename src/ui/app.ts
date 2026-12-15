@@ -26,7 +26,13 @@ import {
   sanitizeBaseName,
   supportsFileSystemAccess,
 } from '../io/fileAccess';
-import { getRecordedViewCount, recordFilmViewCount } from '../io/viewLedger';
+import {
+  getRecordedTouchMarks,
+  getRecordedViewCount,
+  recordFilmTouchMark,
+  recordFilmViewCount,
+  type TouchMark,
+} from '../io/viewLedger';
 import type { ParsedFilm } from '../types/film';
 
 /** 現在閲覧中のフィルム状態 */
@@ -37,6 +43,7 @@ interface FilmSessionState {
   decoded: DecodedFilmImage;
   handle: FileSystemFileHandle | null;
   pendingOverwrite: boolean;
+  touchMarks: TouchMark[];
 }
 
 /** サポート対象の画像拡張子と MIME マップ */
@@ -203,6 +210,8 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
     renderFilmToCanvas(canvas, currentSession.decoded, {
       decay: decayMetrics.decay,
       seed: header.seed,
+      viewCount: header.viewCount,
+      touchMarks: currentSession.touchMarks,
     });
 
     canvas.hidden = false;
@@ -258,6 +267,11 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
         updated.header.viewCount
       );
 
+      const recordedTouches = getRecordedTouchMarks(
+        updated.header.createdAt,
+        updated.header.seed
+      );
+
       const nextSession: FilmSessionState = {
         baseName: sanitizeBaseName(fileName),
         bytes: updated.bytes,
@@ -268,6 +282,7 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
         decoded,
         handle,
         pendingOverwrite: false,
+        touchMarks: recordedTouches,
       };
 
       fileWriter.clear();
@@ -322,6 +337,7 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
         decoded,
         handle: null,
         pendingOverwrite: false,
+        touchMarks: [],
       };
 
       renderCurrentSession();
@@ -445,14 +461,24 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
     });
   });
 
-  // 写真をクリックするたびに劣化を +1 進行させる（台帳更新＋直列上書き）
-  canvas.addEventListener('click', () => {
+  // 写真をクリックするたびに触れた座標を記録し、劣化を +1 進行させる（台帳更新＋直列上書き）
+  canvas.addEventListener('click', (event: MouseEvent) => {
     if (!currentSession || isProcessing) return;
     clearError();
 
     try {
       const targetSession = currentSession;
       const { header } = targetSession.parsed;
+      const rect = canvas.getBoundingClientRect();
+      const normX =
+        rect.width > 0
+          ? Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
+          : 0.5;
+      const normY =
+        rect.height > 0
+          ? Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height))
+          : 0.5;
+
       const recordedCount = getRecordedViewCount(header.createdAt, header.seed);
       // 通常画像変換直後（0回＝すでに1回目を表示中）のクリックでは 2回目から劣化を開始させる
       const baseCount = Math.max(header.viewCount, recordedCount, 1);
@@ -463,12 +489,20 @@ export function mountFilmLabApp(rootElement: HTMLElement): void {
         updated.header.seed,
         updated.header.viewCount
       );
+      const nextTouchMarks = recordFilmTouchMark(
+        updated.header.createdAt,
+        updated.header.seed,
+        normX,
+        normY,
+        updated.header.viewCount
+      );
 
       targetSession.bytes = updated.bytes;
       targetSession.parsed = {
         header: updated.header,
         imageData: targetSession.parsed.imageData,
       };
+      targetSession.touchMarks = nextTouchMarks;
 
       renderCurrentSession();
 
