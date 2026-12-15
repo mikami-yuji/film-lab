@@ -363,7 +363,8 @@ function buildBaseToyCameraBuffer(
 /**
  * ① 燃え尽き侵食（burn-erosion）:
  * 画面の4辺およびシード配置の火種から、fBm ノイズのギザギザな輪郭で焼け焦げ・赤熱縁・炭化灰へ侵食する。
- * `decay = 1.0` では全領域の margin が 0 以下となり、炭と灰だけが残る。
+ * 画像全体の burnField を [0, 1] に正規化することで、1〜9回目で段階的に燃え進み、
+ * ちょうど 10 回目（decay = 1.0）で全領域が完全に燃え尽きる。
  */
 function applyBurnErosion(
   base: Float32Array,
@@ -378,10 +379,13 @@ function applyBurnErosion(
   const coarse = createValueNoiseGrid((seed ^ 0x13579bdf) >>> 0, 22, 22);
   const fine = createValueNoiseGrid((seed ^ 0x2468ace0) >>> 0, 48, 48);
 
-  const threshold = Math.pow(decay, 1.12) * 1.16;
-  const grainAmp = decay * profile.grainAmplitudeMax;
-  let rngState = seed >>> 0;
+  const pixelCount = width * height;
+  const rawFields = new Float32Array(pixelCount);
+  const fbmValues = new Float32Array(pixelCount);
+  let minField = Number.POSITIVE_INFINITY;
+  let maxField = Number.NEGATIVE_INFINITY;
 
+  // 1パス目：画像全体における生の燃えにくさフィールドと最小・最大値を算出
   for (let y = 0; y < height; y += 1) {
     const ny = y / Math.max(1, height - 1);
     const edgeDistY = Math.min(ny, 1 - ny);
@@ -390,78 +394,89 @@ function applyBurnErosion(
       const nx = x / Math.max(1, width - 1);
       const edgeDistX = Math.min(nx, 1 - nx);
 
-      // 4辺からの距離 + 火種点からの距離
-      const borderDist = Math.min(edgeDistX, edgeDistY) * 2.0; // [0..1]
+      const borderDist = Math.min(edgeDistX, edgeDistY) * 2.0;
       const hotspot1 = Math.hypot(nx - profile.emberX, ny - profile.emberY) * 1.15;
       const hotspot2 = Math.hypot(nx - profile.ember2X, ny - profile.ember2Y) * 1.35;
       const baseDist = Math.min(borderDist, hotspot1, hotspot2);
 
-      // 2オクターブ fBm でギザギザした紙の燃え輪郭を生成
       const n1 = sampleValueNoiseGrid(coarse, 22, 22, nx, ny);
       const n2 = sampleValueNoiseGrid(fine, 48, 48, nx, ny);
       const fbm = n1 * 0.68 + n2 * 0.32;
 
-      const burnField = clampRange(baseDist * 0.62 + fbm * 0.38, 0, 1);
-      const margin = burnField - threshold;
-
-      rngState = nextUint32(rngState);
-      const triNoise = ((rngState >>> 16) / 65535 + (rngState & 0xffff) / 65535 - 1);
-
+      const raw = baseDist * 0.62 + fbm * 0.38;
       const idx = y * width + x;
-      const bOff = idx * 3;
-      const outOff = idx * 4;
-
-      let r = base[bOff];
-      let g = base[bOff + 1];
-      let b = base[bOff + 2];
-
-      if (margin > 0.16) {
-        // 未燃域：温かいセピア褪色とフィルム粒子で鮮明に対比を残す
-        const luma = 0.299 * r + 0.587 * g + 0.114 * b;
-        const fade = decay * 0.32;
-        r = r + (luma - r) * fade + decay * profile.tintR * 0.65;
-        g = g + (luma - g) * fade + decay * profile.tintG * 0.65;
-        b = b + (luma - b) * fade + decay * profile.tintB * 0.65;
-        const grain = triNoise * grainAmp * 0.7;
-        r += grain;
-        g += grain;
-        b += grain;
-      } else if (margin > 0.05) {
-        // スコーチ帯：紙が茶褐色に焦げて暗くなる
-        const scorchT = 1 - (margin - 0.05) / 0.11;
-        r = r * (1 - scorchT * 0.68) + 64 * scorchT + triNoise * 16;
-        g = g * (1 - scorchT * 0.78) + 34 * scorchT + triNoise * 12;
-        b = b * (1 - scorchT * 0.88) + 14 * scorchT + triNoise * 10;
-      } else if (margin > 0) {
-        // 赤熱・オレンジの焼け縁（ember edge）
-        const emberT = 1 - margin / 0.05;
-        const glow = Math.sin(emberT * Math.PI);
-        if (profile.variantFlag) {
-          // 灰化サブ個性：白っぽい高温灰縁
-          r = 165 + glow * 75 + triNoise * 26;
-          g = 110 + glow * 70 + triNoise * 22;
-          b = 64 + glow * 40 + triNoise * 18;
-        } else {
-          // 赤熱焦げサブ個性：鮮やかな炎オレンジ
-          r = 215 + glow * 40 + triNoise * 24;
-          g = 76 + glow * 86 + triNoise * 20;
-          b = 18 + glow * 26 + triNoise * 14;
-        }
-      } else {
-        // 完全に焼け落ちた炭・灰テクスチャ
-        const ashSpeck = (rngState & 0xff) > 236 ? 42 : 0;
-        const ashBase = profile.variantFlag ? 34 : 18;
-        const charVar = fbm * 18 + triNoise * 16 + ashSpeck;
-        r = ashBase + charVar;
-        g = ashBase - 2 + charVar * 0.92;
-        b = ashBase - 3 + charVar * 0.85;
-      }
-
-      output[outOff] = r;
-      output[outOff + 1] = g;
-      output[outOff + 2] = b;
-      output[outOff + 3] = sourcePixels[outOff + 3];
+      rawFields[idx] = raw;
+      fbmValues[idx] = fbm;
+      if (raw < minField) minField = raw;
+      if (raw > maxField) maxField = raw;
     }
+  }
+
+  const fieldRange = Math.max(1e-5, maxField - minField);
+  const threshold = decay >= 1 ? 1.05 : Math.pow(decay, 1.05) * 0.98;
+  const grainAmp = decay * profile.grainAmplitudeMax;
+  let rngState = seed >>> 0;
+
+  // 2パス目：[0, 1] に正規化した burnField をもとに段階的な燃焼と 10 回目完全炭化を描画
+  for (let idx = 0; idx < pixelCount; idx += 1) {
+    const burnField = (rawFields[idx] - minField) / fieldRange;
+    const fbm = fbmValues[idx];
+    const margin = burnField - threshold;
+
+    rngState = nextUint32(rngState);
+    const triNoise = ((rngState >>> 16) / 65535 + (rngState & 0xffff) / 65535 - 1);
+
+    const bOff = idx * 3;
+    const outOff = idx * 4;
+
+    let r = base[bOff];
+    let g = base[bOff + 1];
+    let b = base[bOff + 2];
+
+    if (margin > 0.16) {
+      // 未燃域：温かいセピア褪色とフィルム粒子で鮮明に対比を残す
+      const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+      const fade = decay * 0.32;
+      r = r + (luma - r) * fade + decay * profile.tintR * 0.65;
+      g = g + (luma - g) * fade + decay * profile.tintG * 0.65;
+      b = b + (luma - b) * fade + decay * profile.tintB * 0.65;
+      const grain = triNoise * grainAmp * 0.7;
+      r += grain;
+      g += grain;
+      b += grain;
+    } else if (margin > 0.05) {
+      // スコーチ帯：紙が茶褐色に焦げて暗くなる
+      const scorchT = 1 - (margin - 0.05) / 0.11;
+      r = r * (1 - scorchT * 0.68) + 64 * scorchT + triNoise * 16;
+      g = g * (1 - scorchT * 0.78) + 34 * scorchT + triNoise * 12;
+      b = b * (1 - scorchT * 0.88) + 14 * scorchT + triNoise * 10;
+    } else if (margin > 0) {
+      // 赤熱・オレンジの焼け縁（ember edge）
+      const emberT = 1 - margin / 0.05;
+      const glow = Math.sin(emberT * Math.PI);
+      if (profile.variantFlag) {
+        r = 165 + glow * 75 + triNoise * 26;
+        g = 110 + glow * 70 + triNoise * 22;
+        b = 64 + glow * 40 + triNoise * 18;
+      } else {
+        r = 215 + glow * 40 + triNoise * 24;
+        g = 76 + glow * 86 + triNoise * 20;
+        b = 18 + glow * 26 + triNoise * 14;
+      }
+    } else {
+      // 完全に焼け落ちた炭・灰テクスチャ
+      const ashSpeck = (rngState & 0xff) > 236 ? 42 : 0;
+      const ashBase = profile.variantFlag ? 34 : 18;
+      const charVar = fbm * 18 + triNoise * 16 + ashSpeck;
+      r = ashBase + charVar;
+      g = ashBase - 2 + charVar * 0.92;
+      b = ashBase - 3 + charVar * 0.85;
+    }
+
+    output[outOff] = r;
+    output[outOff + 1] = g;
+    output[outOff + 2] = b;
+    output[outOff + 3] = sourcePixels[outOff + 3];
   }
 }
 
@@ -509,7 +524,7 @@ function applyGravityMelt(
   }
 
   const collapseProgress = decay <= 0.72 ? 0 : Math.pow((decay - 0.72) / 0.28, 1.45);
-  const imageSurvival = 1 - collapseProgress * 0.985;
+  const imageSurvival = decay >= 1 ? 0 : 1 - collapseProgress * 0.985;
   const terminalMix = 1 - imageSurvival;
   const termRgb: readonly [number, number, number] = profile.variantFlag
     ? [72, 108, 102] // シアン滲み溶出
@@ -608,9 +623,10 @@ function applyMemoryGhost(
   const edgeVanish = decay <= 0.82 ? 1 : clampRange(1 - (decay - 0.82) / 0.18, 0, 1);
   const edgeStrength = edgeRise * edgeVanish;
 
-  // 終盤の完全崩壊
+  // 終盤の完全崩壊（decay >= 1.0 で元像寄与を完全 0% にする）
   const collapseProgress = decay <= 0.78 ? 0 : Math.pow((decay - 0.78) / 0.22, 1.4);
-  const baseSurvival = (1 - surfaceFade * 0.92) * (1 - collapseProgress * 0.985);
+  const baseSurvival =
+    decay >= 1 ? 0 : (1 - surfaceFade * 0.92) * (1 - collapseProgress * 0.985);
 
   const isFogVariant = profile.variantFlag;
   const bgRgb: readonly [number, number, number] = isFogVariant
@@ -739,9 +755,9 @@ function applyFilmSlip(
   const ghostDy = Math.round(profile.ghostOffsetY * height * (0.4 + decay * 0.9));
   const ghostBlend = clampRange(decay * 0.42, 0, 0.42);
 
-  // 終末崩壊（decay > 0.70）
+  // 終末崩壊（decay > 0.70、decay >= 1.0 で元像寄与を完全 0% にする）
   const collapseProgress = decay <= 0.70 ? 0 : Math.pow((decay - 0.70) / 0.30, 1.45);
-  const imageSurvival = 1 - collapseProgress * 0.985;
+  const imageSurvival = decay >= 1 ? 0 : 1 - collapseProgress * 0.985;
   const terminalMix = 1 - imageSurvival;
   const termRgb: readonly [number, number, number] = profile.variantFlag
     ? [28, 30, 38] // テープ暗転ノイズ

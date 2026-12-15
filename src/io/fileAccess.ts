@@ -250,7 +250,7 @@ export async function overwriteFilmFile(
     await writable.close();
     writable = null;
 
-    return { overwritten: true };
+  return { overwritten: true };
   } catch (error: unknown) {
     if (writable && typeof writable.abort === 'function') {
       try {
@@ -284,6 +284,116 @@ export async function overwriteFilmFile(
       reason: error instanceof Error ? error.message : 'ファイル上書き中に予期しないエラーが発生しました。',
     };
   }
+}
+
+/** getAsFileSystemHandle を持つ DataTransferItem 拡張型 */
+interface FileSystemDataTransferItem extends DataTransferItem {
+  getAsFileSystemHandle?: () => Promise<FileSystemHandle | null>;
+}
+
+/**
+ * ドラッグ＆ドロップされた DataTransfer から File と（対応環境では）FileSystemFileHandle を抽出する。
+ * DataTransfer は非同期境界で失効する場合があるため、フォールバック用の File 参照は同期的に確保する。
+ * @param dataTransfer ドロップイベントの DataTransfer
+ * @returns 抽出したファイルとハンドル。空の場合は null
+ */
+export async function extractDroppedFilmInput(
+  dataTransfer: DataTransfer | null
+): Promise<{ file: File; handle: FileSystemFileHandle | null } | null> {
+  if (!dataTransfer) {
+    return null;
+  }
+
+  const fallbackFile = dataTransfer.files?.[0] ?? null;
+  const firstItem = dataTransfer.items?.[0] as FileSystemDataTransferItem | undefined;
+
+  if (firstItem && typeof firstItem.getAsFileSystemHandle === 'function') {
+    try {
+      const handle = await firstItem.getAsFileSystemHandle();
+      if (handle && handle.kind === 'file') {
+        const fileHandle = handle as FileSystemFileHandle;
+        const file = await fileHandle.getFile();
+        return { file, handle: fileHandle };
+      }
+    } catch {
+      // ハンドル取得や読み込みに失敗した場合は同期取得済みの File へフォールバック
+    }
+  }
+
+  if (fallbackFile) {
+    return { file: fallbackFile, handle: null };
+  }
+
+  return null;
+}
+
+/** 直列化されたファイル書き込みキュー */
+export interface SerializedFileWriter {
+  enqueue: (handle: FileSystemFileHandle, bytes: Uint8Array) => Promise<OverwriteResult>;
+  clear: () => void;
+}
+
+/**
+ * 連続クリック時のファイルロック競合（NoModificationAllowedError）を防ぐため、
+ * 上書き処理を直列化し、待機中の要求は常に最新の 1 件のみに統合して実行するライターを生成する。
+ * @returns 直列化ファイルライター
+ */
+export function createSerializedFileWriter(): SerializedFileWriter {
+  let isWriting = false;
+  let pendingRequest: {
+    handle: FileSystemFileHandle;
+    bytes: Uint8Array;
+    resolve: (result: OverwriteResult) => void;
+  } | null = null;
+
+  const flush = (): void => {
+    if (isWriting || !pendingRequest) {
+      return;
+    }
+
+    const current = pendingRequest;
+    pendingRequest = null;
+    isWriting = true;
+
+    void overwriteFilmFile(current.handle, current.bytes)
+      .then((result) => {
+        current.resolve(result);
+      })
+      .catch((error: unknown) => {
+        current.resolve({
+          overwritten: false,
+          reason: error instanceof Error ? error.message : '書き込み処理に失敗しました。',
+        });
+      })
+      .finally(() => {
+        isWriting = false;
+        flush();
+      });
+  };
+
+  return {
+    enqueue: (handle: FileSystemFileHandle, bytes: Uint8Array): Promise<OverwriteResult> => {
+      return new Promise<OverwriteResult>((resolve) => {
+        if (pendingRequest) {
+          pendingRequest.resolve({
+            overwritten: false,
+            reason: '後続の最新データに統合されました。',
+          });
+        }
+        pendingRequest = { handle, bytes, resolve };
+        flush();
+      });
+    },
+    clear: (): void => {
+      if (pendingRequest) {
+        pendingRequest.resolve({
+          overwritten: false,
+          reason: '書き込みキューがクリアされました。',
+        });
+        pendingRequest = null;
+      }
+    },
+  };
 }
 
 /**

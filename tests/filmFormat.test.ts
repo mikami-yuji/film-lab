@@ -13,6 +13,7 @@ import {
   MAX_UINT32,
   mimeCodeToType,
   mimeTypeToCode,
+  setFilmViewCount,
   updateFilmSeed,
 } from '../src/core/filmFormat';
 import type { FilmFormatErrorCode, FilmMimeCode } from '../src/types/film';
@@ -289,5 +290,25 @@ describe('filmFormat', () => {
     expect(rerolled.header.seed).not.toBe(0x11223344);
     expect(rerolled.bytes.slice(FILM_HEADER_SIZE)).toEqual(body);
     expect(decodeFilm(rerolled.bytes).header.seed).toBe(rerolled.header.seed);
+  });
+
+  it('setFilmViewCount は指定値設定・Uint32上限クランプ・画像本体非破壊を行う', () => {
+    const body = createSampleBody(64);
+    const original = encodeFilm({
+      createdAt: 1_700_000_000_000,
+      viewCount: 2,
+      seed: 0x55667788,
+      mimeCode: 1,
+      imageData: body,
+    });
+
+    const updated = setFilmViewCount(original, 10);
+    expect(updated.header.viewCount).toBe(10);
+    expect(updated.bytes.slice(FILM_HEADER_SIZE)).toEqual(body);
+    expect(decodeFilm(updated.bytes).header.viewCount).toBe(10);
+
+    const clamped = setFilmViewCount(original, MAX_UINT32 + 100);
+    expect(clamped.header.viewCount).toBe(MAX_UINT32);
+    expectFilmError(() => setFilmViewCount(original, -1), 'ENCODE_ERROR');
   });
 });

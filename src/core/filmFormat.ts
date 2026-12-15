@@ -303,6 +303,49 @@ export function decodeFilm(bytes: Uint8Array): ParsedFilm {
 }
 
 /**
+ * `.film` バイナリの妥当性を検証した上で、閲覧回数フィールド（16..19）を指定値へ更新した新しいバイナリを返す。
+ * 画像本体（32..末尾）や他のヘッダー項目は再圧縮せずバイト単位でそのままコピーする。
+ *
+ * @param bytes 元の `.film` バイナリ
+ * @param nextViewCount 設定する閲覧回数（0 以上の有限値、上限 MAX_UINT32 にクランプ）
+ * @returns 更新後のバイナリと更新後ヘッダー
+ * @throws {FilmFormatError} バイナリ不正または nextViewCount が不正な数値の場合
+ */
+export function setFilmViewCount(
+  bytes: Uint8Array,
+  nextViewCount: number,
+): { bytes: Uint8Array; header: FilmHeader } {
+  const parsed = decodeFilm(bytes);
+
+  if (typeof nextViewCount !== 'number' || !Number.isFinite(nextViewCount) || nextViewCount < 0) {
+    throw new FilmFormatError(
+      'ENCODE_ERROR',
+      `閲覧回数の設定値が不正です: ${String(nextViewCount)}`,
+    );
+  }
+
+  const safeViewCount = Math.min(MAX_UINT32, Math.max(0, Math.floor(nextViewCount)));
+
+  const updatedBytes = new Uint8Array(bytes.byteLength);
+  updatedBytes.set(bytes);
+
+  const view = new DataView(
+    updatedBytes.buffer,
+    updatedBytes.byteOffset,
+    updatedBytes.byteLength,
+  );
+  view.setUint32(OFFSET_VIEW_COUNT, safeViewCount, false);
+
+  return {
+    bytes: updatedBytes,
+    header: {
+      ...parsed.header,
+      viewCount: safeViewCount,
+    },
+  };
+}
+
+/**
  * `.film` バイナリの妥当性を検証した上で閲覧回数を加算した新しいバイナリを返す。
  * 先頭 32 バイトの閲覧回数フィールド（16..19）のみを書き換え、
  * 画像本体（32..末尾）は再圧縮せずバイト単位でそのままコピーする。
@@ -328,23 +371,7 @@ export function incrementFilmViewCount(
   const safeDelta = Math.floor(delta);
   const nextViewCount = Math.min(MAX_UINT32, parsed.header.viewCount + safeDelta);
 
-  const updatedBytes = new Uint8Array(bytes.byteLength);
-  updatedBytes.set(bytes);
-
-  const view = new DataView(
-    updatedBytes.buffer,
-    updatedBytes.byteOffset,
-    updatedBytes.byteLength,
-  );
-  view.setUint32(OFFSET_VIEW_COUNT, nextViewCount, false);
-
-  return {
-    bytes: updatedBytes,
-    header: {
-      ...parsed.header,
-      viewCount: nextViewCount,
-    },
-  };
+  return setFilmViewCount(bytes, nextViewCount);
 }
 
 /**

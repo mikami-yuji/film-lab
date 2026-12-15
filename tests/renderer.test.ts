@@ -268,6 +268,28 @@ describe('applyFilmPixelEffects', () => {
     }
   });
 
+  it('burn-erosion は decay=0.6 時点で早期全焼せず未燃領域を残し、decay=1.0 で完全に燃え尽きる', () => {
+    const width = 32;
+    const height = 32;
+    const contrastSource = createSplitContrastPixels(width, height);
+    const burnSeed = findSeedsForAllArchetypes()['burn-erosion'];
+
+    const mid = applyFilmPixelEffects(contrastSource, width, height, {
+      decay: 0.6,
+      seed: burnSeed,
+    });
+    const midLuma = halfMeanLuminance(mid, width, height);
+    // 6回目（decay=0.6）では左右のコントラスト差がまだ大きく残っている
+    expect(Math.abs(midLuma.right - midLuma.left)).toBeGreaterThan(40);
+
+    const full = applyFilmPixelEffects(contrastSource, width, height, {
+      decay: 1.0,
+      seed: burnSeed,
+    });
+    const fullLuma = halfMeanLuminance(full, width, height);
+    expect(Math.abs(fullLuma.right - fullLuma.left)).toBeLessThan(10);
+  });
+
   it('範囲外の decay 値も [0, 1] にクランプして安全に処理する', () => {
     const source = createSolidPixels(8, 8, 100, 100, 100, 255);
 
